@@ -1,6 +1,6 @@
 {
   "name": "@kryxjs/codecs-flac",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "A dependency-free FLAC decoder for the Kryx multimedia ecosystem — pure Rust core with a TypeScript SDK (ESM + CJS)",
   "type": "commonjs",
   "main": "./dist/index.cjs",
@@ -49,7 +49,8 @@
     "README.es.md",
     "LICENSE",
     "NOTICE",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "PERF.md"
   ],
   "keywords": [
     "flac",
@@ -91,13 +92,13 @@
     }
   },
   "optionalDependencies": {
-    "@kryxjs/codecs-flac-win32-x64-msvc": "0.3.1",
-    "@kryxjs/codecs-flac-win32-arm64-msvc": "0.3.1",
-    "@kryxjs/codecs-flac-darwin-x64": "0.3.1",
-    "@kryxjs/codecs-flac-darwin-arm64": "0.3.1",
-    "@kryxjs/codecs-flac-linux-x64-gnu": "0.3.1",
-    "@kryxjs/codecs-flac-linux-x64-musl": "0.3.1",
-    "@kryxjs/codecs-flac-linux-arm64-gnu": "0.3.1"
+    "@kryxjs/codecs-flac-win32-x64-msvc": "0.3.2",
+    "@kryxjs/codecs-flac-win32-arm64-msvc": "0.3.2",
+    "@kryxjs/codecs-flac-darwin-x64": "0.3.2",
+    "@kryxjs/codecs-flac-darwin-arm64": "0.3.2",
+    "@kryxjs/codecs-flac-linux-x64-gnu": "0.3.2",
+    "@kryxjs/codecs-flac-linux-x64-musl": "0.3.2",
+    "@kryxjs/codecs-flac-linux-arm64-gnu": "0.3.2"
   },
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",

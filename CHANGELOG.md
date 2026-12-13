@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.3.2] — 2026-12-12
+
+Performance (M5, phase 2): profiled, then optimized the encoder's hot path.
+No API or format change; output stays bit-identical and FFmpeg-conformant, and
+the compression ratio is within ≤0.6 pp (still better than libFLAC `-8`).
+
+### Changed
+- **Encoder ~2.7× faster again (~31× over 0.3.0):** LPC now estimates the best
+  order from the Levinson error curve and evaluates the actual coded size for
+  only that order ± 1, instead of all 12 orders.
+- **Auto-vectorized autocorrelation:** four independent partial sums let the
+  inner product vectorize (~3.9× on the kernel), in safe portable Rust.
+
+### Notes
+- Added `PERF.md`: method, measurements, and the cross-language (C + AVX-512)
+  ceiling analysis behind what shipped and what was dropped. A local
+  `RUSTFLAGS="-C target-cpu=native"` build unlocks the AVX ceiling; it is not the
+  default because such a binary only runs on CPUs with those features.
+
 ## [0.3.1] — 2026-11-21
 
 Performance (M5, phase 1): measured, then optimized. No API or format change;

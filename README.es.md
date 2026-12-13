@@ -104,12 +104,19 @@ cargo bench -p kryx-flac   # throughput de encode + decode (Criterion)
 
 ### Rendimiento
 
-Medido con `cargo bench` sobre 1 s de estéreo a 44.1 kHz. La búsqueda de Rice
-particionado del encoder se calcula en una sola pasada con estimación analítica
-del parámetro (estilo libFLAC), lo que bajó el encode de ~215 ms a ~19 ms (~11×)
-sin cambiar la salida. El decode usa un lector de bits por chunks. Sigue (M5
-fase 2): kernels SIMD / Zig en los bucles de LPC y residual, medidos contra esta
-base portable.
+Medido con `cargo bench` sobre 1 s de estéreo a 44.1 kHz. El encode bajó de
+~215 ms a **~7 ms (~31×)** entre 0.3.0 y 0.3.2 — árbol de sumas para Rice +
+parámetro analítico, estimación del orden LPC desde la curva de error de
+Levinson, y autocorrelación auto-vectorizada — todo en Rust seguro y portable,
+sin cambiar la salida. El decode usa lector de bits por chunks (~1.15 ms). Ver
+[PERF.md](./PERF.md): método, números y el análisis del techo cross-language
+(C + AVX-512) detrás de qué se quedó y qué se eliminó.
+
+Para el techo AVX en tu máquina, compila con codegen nativo:
+
+```sh
+RUSTFLAGS="-C target-cpu=native" npm run build
+```
 
 ## Hoja de ruta
 

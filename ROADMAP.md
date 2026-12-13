@@ -25,12 +25,18 @@ slightly smaller than libFLAC at `-compression_level 8`. LPC: Welch window +
 Levinson-Durbin + libFLAC-style quantization (order ≤ 12).
 
 ## M5 — Performance (in progress)
-Measure first, then optimize. **Phase 1 done** (0.3.1): Criterion bench harness;
-encoder partitioned-Rice search rewritten to a single-pass sum tree + analytic
-parameter estimate (~11× faster encode, same output); chunked bit reader for
-decode. **Phase 2**: SIMD / Zig (or ASM) kernels on the hot loops — LPC
-prediction, autocorrelation, Rice decode — each measured against this portable
-baseline before it lands. The "beat the incumbent on speed" phase.
+Measure first, then optimize; keep only what wins; stay portable and
+dependency-free. See `PERF.md` for the numbers and the decisions.
+- **Phase 1** (0.3.1): Criterion harness; partitioned-Rice sum tree + analytic
+  parameter (~11× encode); chunked bit reader.
+- **Phase 2** (0.3.2): LPC order estimation from the Levinson error curve
+  (~2.7× more, ~31× total); auto-vectorized autocorrelation (~3.9× on the
+  kernel). Cross-language ceiling measured in C + AVX-512: portable Rust lands
+  within ~15% on autocorrelation; the AVX-only LPC-residual win (~2.8×) was not
+  shipped because the npm prebuilds target a generic baseline (a local
+  `target-cpu=native` build unlocks it).
+- **Phase 3** (later): runtime CPU dispatch to bring the AVX residual path into
+  the prebuilds, measured against real music — the way to close the last gap.
 
 ## M6 — Streaming + full conformance
 Incremental/streaming decode (frame-by-frame, no full-file buffer), 24/32-bit

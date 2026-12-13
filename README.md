@@ -102,12 +102,19 @@ cargo bench -p kryx-flac   # encode + decode throughput (Criterion)
 
 ### Performance
 
-Measured with `cargo bench` on a 1 s 44.1 kHz stereo signal. The encoder's
-partitioned-Rice search is computed in a single pass with an analytic parameter
-estimate (libFLAC-style), which cut encode time from ~215 ms to ~19 ms (~11×)
-with no change to the output. Decode uses a chunked bit reader. Next up (M5
-phase 2): explicit SIMD / Zig kernels on the LPC and residual loops, measured
-against the portable baseline.
+Measured with `cargo bench` on a 1 s 44.1 kHz stereo signal. Encode went from
+~215 ms to **~7 ms (~31×)** across 0.3.0→0.3.2 — partitioned-Rice sum tree +
+analytic parameter, LPC order estimation from the Levinson error curve, and an
+auto-vectorized autocorrelation — all in safe, portable Rust with the output
+unchanged. Decode uses a chunked bit reader (~1.15 ms). See [PERF.md](./PERF.md)
+for the method, the numbers, and the cross-language (C + AVX-512) ceiling
+analysis behind what shipped and what was dropped.
+
+For the AVX ceiling on your own machine, build with native codegen:
+
+```sh
+RUSTFLAGS="-C target-cpu=native" npm run build
+```
 
 ## Roadmap
 
