@@ -51,9 +51,12 @@ dependency-free. See `PERF.md` for the numbers and the decisions.
   on frames whose channel count disagreed with STREAMINFO, and files with junk
   (e.g. an ID3 tag) before the `fLaC` marker. Added MD5 verification end to end
   and wasted-bits coding in the encoder.
-- **Remaining**: incremental/streaming decode (frame-by-frame, no full buffer) —
-  which also covers headerless multicast streams — plus mid-stream format
-  changes, and a WASM target + npm entry point.
+- **Done** (0.5.0): `StreamDecoder` — incremental decode with bounded memory,
+  plus headerless (mid-broadcast) streams, which closes the corpus's last gap:
+  both headerless test files decode, one verified bit-exact against FFmpeg.
+  Encoding can now emit self-describing frames for broadcast.
+- **Remaining**: mid-stream format changes (sample rate / channels / bit depth),
+  and a WASM target + npm entry point.
 
 ## M6 — Streaming + full conformance
 Incremental/streaming decode (frame-by-frame, no full-file buffer), 24/32-bit

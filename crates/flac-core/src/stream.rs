@@ -1,0 +1,326 @@
+//! Incremental (streaming) decoding: feed bytes as they arrive, pull frames as
+//! they complete. Memory stays bounded by one frame plus whatever is buffered,
+//! so arbitrarily long streams decode without holding the file.
+//!
+//! It also handles **headerless** streams — a capture that begins partway into
+//! a broadcast, with no `fLaC` marker and no STREAMINFO — by taking the stream's
+//! parameters from the first frame header it can parse.
+
+use crate::bitreader::BitReader;
+use crate::decoder::decode_frame_strict;
+use crate::error::{FlacError, Result};
+use crate::frame::{read_frame_header, ChannelAssignment};
+use crate::metadata::{read_until_audio, FlacMetadata, StreamInfo};
+
+/// One decoded frame: planar samples plus the format they were decoded at.
+#[derive(Debug, Clone)]
+pub struct Frame {
+    /// One sample vector per channel, all the same length.
+    pub channels: Vec<Vec<i32>>,
+    /// Sample rate in Hz.
+    pub sample_rate: u32,
+    /// Bits per sample.
+    pub bits_per_sample: u8,
+}
+
+impl Frame {
+    /// Number of interchannel samples in this frame.
+    pub fn len(&self) -> usize {
+        self.channels.first().map_or(0, Vec::len)
+    }
+
+    /// Whether the frame carries no samples.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Channel-interleaved samples: `ch0[0], ch1[0], …`.
+    pub fn interleaved(&self) -> Vec<i32> {
+        let n = self.len();
+        let mut out = Vec::with_capacity(n * self.channels.len());
+        for i in 0..n {
+            for ch in &self.channels {
+                out.push(ch[i]);
+            }
+        }
+        out
+    }
+}
+
+/// Push bytes in with [`feed`](StreamDecoder::feed), pull frames out with
+/// [`next_frame`](StreamDecoder::next_frame).
+///
+/// ```
+/// use kryx_flac::{encode, EncodeOptions, StreamDecoder};
+/// let pcm = vec![(0..4000).map(|i| ((i * 13) % 900) - 450).collect::<Vec<i32>>()];
+/// let bytes = encode(&pcm, &EncodeOptions::new(44_100, 16)).unwrap();
+///
+/// let mut dec = StreamDecoder::new();
+/// let mut out: Vec<i32> = Vec::new();
+/// for chunk in bytes.chunks(100) {
+///     dec.feed(chunk);
+///     while let Some(frame) = dec.next_frame().unwrap() {
+///         out.extend(&frame.channels[0]);
+///     }
+/// }
+/// dec.finish();
+/// while let Some(frame) = dec.next_frame().unwrap() {
+///     out.extend(&frame.channels[0]);
+/// }
+/// assert_eq!(out, pcm[0]);
+/// ```
+#[derive(Debug, Default)]
+pub struct StreamDecoder {
+    buf: Vec<u8>,
+    pos: usize,
+    info: Option<StreamInfo>,
+    metadata: Option<FlacMetadata>,
+    headerless: bool,
+    input_ended: bool,
+}
+
+/// Bytes kept before the buffer is compacted.
+const COMPACT_THRESHOLD: usize = 1 << 16;
+
+impl StreamDecoder {
+    /// A decoder waiting for input.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add freshly received bytes.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+    }
+
+    /// Declare that no more bytes are coming, so a partial trailing frame is
+    /// discarded instead of waited on.
+    pub fn finish(&mut self) {
+        self.input_ended = true;
+    }
+
+    /// Stream parameters, once enough of the header (or the first frame, for a
+    /// headerless stream) has arrived.
+    pub fn stream_info(&self) -> Option<&StreamInfo> {
+        self.info.as_ref()
+    }
+
+    /// Metadata (tags, pictures, seek points); `None` for headerless streams.
+    pub fn metadata(&self) -> Option<&FlacMetadata> {
+        self.metadata.as_ref()
+    }
+
+    /// Whether the stream had no `fLaC` header and was read from frames alone.
+    pub fn is_headerless(&self) -> bool {
+        self.headerless
+    }
+
+    /// Bytes buffered but not yet decoded.
+    pub fn buffered(&self) -> usize {
+        self.buf.len() - self.pos
+    }
+
+    /// Decode the next complete frame.
+    ///
+    /// `Ok(None)` means "nothing available right now" — feed more bytes, or, if
+    /// [`finish`](StreamDecoder::finish) was called, the stream is drained.
+    /// An `Err` means the stream is corrupt.
+    pub fn next_frame(&mut self) -> Result<Option<Frame>> {
+        if self.info.is_none() && !self.try_init()? {
+            return Ok(None);
+        }
+        let info = self.info.expect("initialized above");
+
+        if self.buffered() == 0 {
+            return Ok(None);
+        }
+
+        let mut r = BitReader::new(&self.buf[self.pos..]);
+        match decode_frame_strict(&mut r, &info) {
+            Ok((_bs, frame_rate, channels)) => {
+                let consumed = r.byte_pos();
+                self.pos += consumed;
+                self.compact();
+                let sample_rate = if frame_rate != 0 {
+                    frame_rate
+                } else {
+                    info.sample_rate
+                };
+                Ok(Some(Frame {
+                    channels,
+                    sample_rate,
+                    bits_per_sample: info.bits_per_sample,
+                }))
+            }
+            // Ran out of bytes mid-frame, or the tail isn't a frame: wait for
+            // more input, or stop if there will be none.
+            Err(FlacError::UnexpectedEof) | Err(FlacError::BadSync) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Establish the stream parameters. Returns false when more input is needed.
+    fn try_init(&mut self) -> Result<bool> {
+        let data = &self.buf[self.pos..];
+        if data.len() < 4 {
+            return Ok(false);
+        }
+
+        // Normal stream: a "fLaC" marker, possibly after an ID3 tag or junk.
+        if data.windows(4).any(|w| w == b"fLaC") {
+            let mut r = BitReader::new(data);
+            return match read_until_audio(&mut r) {
+                Ok(meta) => {
+                    self.pos += r.byte_pos();
+                    self.info = Some(meta.stream_info);
+                    self.metadata = Some(meta);
+                    self.compact();
+                    Ok(true)
+                }
+                // The metadata block is not fully buffered yet.
+                Err(FlacError::UnexpectedEof) => Ok(false),
+                Err(e) => Err(e),
+            };
+        }
+
+        // Headerless stream: take the parameters from the first frame header.
+        if let Some(offset) = find_frame_sync(data) {
+            let probe = &data[offset..];
+            let scratch = StreamInfo::default();
+            let mut r = BitReader::new(probe);
+            match read_frame_header(&mut r, &scratch) {
+                Ok(header) => {
+                    if header.sample_rate == 0 || header.bits_per_sample == 0 {
+                        return Err(FlacError::Reserved(
+                            "headerless stream without an explicit rate or bit depth",
+                        ));
+                    }
+                    let channels = match header.channels {
+                        ChannelAssignment::Independent(n) => n,
+                        _ => 2,
+                    };
+                    self.info = Some(StreamInfo {
+                        sample_rate: header.sample_rate,
+                        channels,
+                        bits_per_sample: header.bits_per_sample as u8,
+                        ..StreamInfo::default()
+                    });
+                    self.headerless = true;
+                    self.pos += offset;
+                    self.compact();
+                    return Ok(true);
+                }
+                Err(FlacError::UnexpectedEof) => return Ok(false),
+                Err(_) => {}
+            }
+        }
+
+        if self.input_ended {
+            return Err(FlacError::BadMagic);
+        }
+        Ok(false)
+    }
+
+    /// Drop consumed bytes once enough have piled up.
+    fn compact(&mut self) {
+        if self.pos >= COMPACT_THRESHOLD {
+            self.buf.drain(..self.pos);
+            self.pos = 0;
+        }
+    }
+}
+
+/// First byte offset that looks like a frame sync (`0b11111111 111110xx`).
+fn find_frame_sync(data: &[u8]) -> Option<usize> {
+    data.windows(2)
+        .position(|w| w[0] == 0xFF && (w[1] & 0xFC) == 0xF8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{encode, EncodeOptions};
+
+    fn signal(n: usize) -> Vec<Vec<i32>> {
+        let l: Vec<i32> = (0..n).map(|i| ((i * 13) % 3000) as i32 - 1500).collect();
+        let r: Vec<i32> = (0..n).map(|i| ((i * 7) % 2000) as i32 - 1000).collect();
+        vec![l, r]
+    }
+
+    /// Streaming in arbitrary chunk sizes must equal a whole-buffer decode.
+    #[test]
+    fn chunked_feed_matches_whole_decode() {
+        let pcm = signal(9000);
+        let bytes = encode(&pcm, &EncodeOptions::new(44_100, 16)).unwrap();
+
+        for chunk_size in [1usize, 7, 64, 1000, 65536] {
+            let mut dec = StreamDecoder::new();
+            let mut out: Vec<Vec<i32>> = vec![Vec::new(), Vec::new()];
+            for chunk in bytes.chunks(chunk_size) {
+                dec.feed(chunk);
+                while let Some(f) = dec.next_frame().unwrap() {
+                    for (dst, src) in out.iter_mut().zip(f.channels) {
+                        dst.extend(src);
+                    }
+                }
+            }
+            dec.finish();
+            while let Some(f) = dec.next_frame().unwrap() {
+                for (dst, src) in out.iter_mut().zip(f.channels) {
+                    dst.extend(src);
+                }
+            }
+            assert_eq!(out, pcm, "chunk size {chunk_size}");
+            assert_eq!(dec.stream_info().unwrap().sample_rate, 44_100);
+        }
+    }
+
+    /// A capture that starts mid-stream, with no marker and no STREAMINFO.
+    #[test]
+    fn headerless_stream_decodes_from_frame_headers() {
+        let pcm = signal(5000);
+        let mut opts = EncodeOptions::new(44_100, 16);
+        opts.self_describing_frames = true; // what a broadcast would send
+        let bytes = encode(&pcm, &opts).unwrap();
+
+        // Drop everything before the first frame: a mid-broadcast join.
+        let start = find_frame_sync(&bytes).expect("a frame sync");
+        let mut dec = StreamDecoder::new();
+        dec.feed(&bytes[start..]);
+        dec.finish();
+
+        let mut out: Vec<Vec<i32>> = vec![Vec::new(), Vec::new()];
+        while let Some(f) = dec.next_frame().unwrap() {
+            assert_eq!(f.sample_rate, 44_100);
+            assert_eq!(f.bits_per_sample, 16);
+            for (dst, src) in out.iter_mut().zip(f.channels) {
+                dst.extend(src);
+            }
+        }
+        assert!(dec.is_headerless());
+        assert_eq!(out, pcm, "headerless decode must be sample-exact");
+    }
+
+    /// Self-describing frames must still decode normally and stay lossless.
+    #[test]
+    fn self_describing_frames_roundtrip() {
+        let pcm = signal(4096);
+        let mut opts = EncodeOptions::new(48_000, 24);
+        opts.self_describing_frames = true;
+        let bytes = encode(&pcm, &opts).unwrap();
+        let audio = crate::decode(&bytes).unwrap();
+        assert_eq!(audio.channels, pcm);
+        assert_eq!(audio.verify_md5(), Some(true));
+    }
+
+    #[test]
+    fn partial_input_waits_instead_of_failing() {
+        let pcm = signal(4000);
+        let bytes = encode(&pcm, &EncodeOptions::new(44_100, 16)).unwrap();
+        let mut dec = StreamDecoder::new();
+        dec.feed(&bytes[..bytes.len() / 3]);
+        // Some frames may be ready; crucially nothing errors and it asks for more.
+        while dec.next_frame().unwrap().is_some() {}
+        assert!(dec.stream_info().is_some());
+    }
+}

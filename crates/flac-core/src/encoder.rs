@@ -21,6 +21,11 @@ pub struct EncodeOptions {
     pub bits_per_sample: u8,
     /// VORBIS_COMMENT tags to embed as `(KEY, value)` pairs.
     pub tags: Vec<(String, String)>,
+    /// Write the sample rate and bit depth into *every frame header* instead of
+    /// deferring to STREAMINFO. Costs a few bytes per frame and makes the stream
+    /// self-describing, so a decoder that joins mid-broadcast (no `fLaC` header)
+    /// can still play it. Off by default.
+    pub self_describing_frames: bool,
 }
 
 impl EncodeOptions {
@@ -31,6 +36,7 @@ impl EncodeOptions {
             sample_rate,
             bits_per_sample,
             tags: Vec::new(),
+            self_describing_frames: false,
         }
     }
 }
@@ -181,7 +187,7 @@ fn write_frame(
     bps: u32,
     nch: usize,
     frame_number: u64,
-    _opts: &EncodeOptions,
+    opts: &EncodeOptions,
 ) {
     // Decide channel assignment + per-subframe encoding before the header,
     // because the channel-assignment code lives in the header.
@@ -199,14 +205,27 @@ fn write_frame(
     } else {
         (7u64, 16u32)
     };
+    let (sr_code, sr_extra) = if opts.self_describing_frames {
+        sample_rate_code(opts.sample_rate)
+    } else {
+        (0, None) // defer to STREAMINFO
+    };
+    let ss_code = if opts.self_describing_frames {
+        sample_size_code(opts.bits_per_sample)
+    } else {
+        0 // defer to STREAMINFO
+    };
+
     w.write(bs_code, 4);
-    w.write(0, 4); // sample rate: 0 => from STREAMINFO
+    w.write(sr_code, 4);
     w.write(ch_code, 4); // channel assignment
-    w.write(0, 3); // sample size: 0 => from STREAMINFO
+    w.write(ss_code, 3);
     w.write(0, 1); // reserved
     write_utf8(w, frame_number);
     w.write((n - 1) as u64, bs_bits);
-    // (no sample-rate trailer because sr code is 0)
+    if let Some((value, bits)) = sr_extra {
+        w.write(value, bits);
+    }
     let header_crc = crc8(&w.bytes_slice()[frame_start..]);
     w.write(header_crc as u64, 8);
 
@@ -775,6 +794,41 @@ fn write_residual(w: &mut BitWriter, residual: &[i64], order: usize, block: usiz
             }
         }
         idx += count;
+    }
+}
+
+/// Frame-header code for a sample rate, plus any trailing bits it needs.
+/// Returns code 0 (defer to STREAMINFO) for rates no code can express.
+fn sample_rate_code(rate: u32) -> (u64, Option<(u64, u32)>) {
+    match rate {
+        88_200 => (1, None),
+        176_400 => (2, None),
+        192_000 => (3, None),
+        8_000 => (4, None),
+        16_000 => (5, None),
+        22_050 => (6, None),
+        24_000 => (7, None),
+        32_000 => (8, None),
+        44_100 => (9, None),
+        48_000 => (10, None),
+        96_000 => (11, None),
+        r if r % 1000 == 0 && r / 1000 <= 255 => (12, Some(((r / 1000) as u64, 8))),
+        r if r <= 65_535 => (13, Some((r as u64, 16))),
+        r if r % 10 == 0 && r / 10 <= 65_535 => (14, Some(((r / 10) as u64, 16))),
+        _ => (0, None),
+    }
+}
+
+/// Frame-header code for a bit depth; 0 means "defer to STREAMINFO".
+fn sample_size_code(bps: u8) -> u64 {
+    match bps {
+        8 => 1,
+        12 => 2,
+        16 => 4,
+        20 => 5,
+        24 => 6,
+        32 => 7,
+        _ => 0,
     }
 }
 

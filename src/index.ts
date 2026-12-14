@@ -9,6 +9,8 @@ import { type DecodedFlac, type EncodeOptions, type FlacMetadata, native } from 
 export type {
   DecodedFlac,
   EncodeOptions,
+  StreamDecoderInstance,
+  StreamFrame,
   FlacMetadata,
   FlacPicture,
   FlacSeekPoint,
@@ -61,5 +63,23 @@ export function verify(data: Uint8Array): boolean | null {
   return native.verify(toBuffer(data))
 }
 
+/**
+ * Incremental decoder: push bytes with `feed`, pull frames with `nextFrame`.
+ * Memory stays bounded by one frame plus what is buffered, so arbitrarily long
+ * streams decode without holding the whole file. Headerless (mid-broadcast)
+ * streams work too — their parameters come from the frame headers.
+ *
+ * ```ts
+ * const dec = new StreamDecoder()
+ * for await (const chunk of nodeStream) {
+ *   dec.feed(chunk)
+ *   for (let f = dec.nextFrame(); f; f = dec.nextFrame()) play(f.samples)
+ * }
+ * dec.finish()
+ * for (let f = dec.nextFrame(); f; f = dec.nextFrame()) play(f.samples)
+ * ```
+ */
+export const StreamDecoder = native.FlacStreamDecoder
+
 /** Version of the `@kryxjs/codecs-flac` package. */
-export const VERSION = '0.4.0'
+export const VERSION = '0.5.0'

@@ -25,7 +25,8 @@
 //! ([`read_metadata`]), and sample-range decoding with seeking
 //! ([`decode_range`]).
 //!
-//! Deferred: incremental/streaming decode (later milestone).
+//! Streaming: [`StreamDecoder`] decodes incrementally as bytes arrive, and
+//! handles headerless (mid-broadcast) streams.
 
 #![forbid(unsafe_code)]
 
@@ -38,6 +39,7 @@ mod error;
 mod frame;
 mod md5;
 mod metadata;
+mod stream;
 mod subframe;
 
 pub use decoder::{decode, decode_range, read_metadata, FlacAudio};
@@ -45,6 +47,7 @@ pub use encoder::{encode, encode_interleaved, EncodeOptions};
 pub use error::{FlacError, Result};
 pub use frame::ChannelAssignment;
 pub use metadata::{FlacMetadata, Picture, SeekPoint, StreamInfo};
+pub use stream::{Frame, StreamDecoder};
 
 /// Version of this crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

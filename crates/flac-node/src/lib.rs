@@ -192,6 +192,9 @@ pub struct EncodeOptions {
     pub block_size: Option<u32>,
     /// VORBIS_COMMENT tags to embed.
     pub tags: Option<Vec<FlacTag>>,
+    /// Write the sample rate and bit depth into every frame header, so a
+    /// decoder joining mid-stream can play it without the file header.
+    pub self_describing_frames: Option<bool>,
 }
 
 /// Encode interleaved PCM (`ch0[0], ch1[0], …`) to a complete FLAC file.
@@ -206,6 +209,7 @@ pub fn encode(samples: Int32Array, channels: u32, opts: EncodeOptions) -> napi::
     if let Some(tags) = opts.tags {
         core.tags = tags.into_iter().map(|t| (t.key, t.value)).collect();
     }
+    core.self_describing_frames = opts.self_describing_frames.unwrap_or(false);
     let out = kryx_flac::encode_interleaved(samples.as_ref(), channels as usize, &core)
         .map_err(|e| napi::Error::from_reason(e.to_string()))?;
     Ok(out.into())
@@ -219,6 +223,84 @@ pub fn verify(input: Buffer) -> napi::Result<Option<bool>> {
     let audio =
         kryx_flac::decode(input.as_ref()).map_err(|e| napi::Error::from_reason(e.to_string()))?;
     Ok(audio.verify_md5())
+}
+
+/// One frame produced by [`FlacStreamDecoder`].
+#[napi(object)]
+pub struct StreamFrame {
+    /// Interleaved samples for this frame.
+    pub samples: Int32Array,
+    /// Number of channels.
+    pub channels: u32,
+    /// Number of interchannel samples in this frame.
+    pub frame_count: u32,
+    /// Sample rate in Hz.
+    pub sample_rate: u32,
+    /// Bits per sample.
+    pub bits_per_sample: u32,
+}
+
+/// Incremental decoder: push bytes with `feed`, pull frames with `nextFrame`.
+/// Memory stays bounded, so arbitrarily long streams decode without buffering
+/// the whole file. Also handles headerless (mid-broadcast) streams.
+#[napi]
+pub struct FlacStreamDecoder {
+    inner: kryx_flac::StreamDecoder,
+}
+
+#[napi]
+impl FlacStreamDecoder {
+    /// A decoder waiting for input.
+    #[napi(constructor)]
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Self { inner: kryx_flac::StreamDecoder::new() }
+    }
+
+    /// Add freshly received bytes.
+    #[napi]
+    pub fn feed(&mut self, chunk: Buffer) {
+        self.inner.feed(chunk.as_ref());
+    }
+
+    /// Declare that no more bytes are coming.
+    #[napi]
+    pub fn finish(&mut self) {
+        self.inner.finish();
+    }
+
+    /// The next complete frame, or `null` when more input is needed (or the
+    /// stream is drained after `finish()`).
+    #[napi]
+    pub fn next_frame(&mut self) -> napi::Result<Option<StreamFrame>> {
+        match self.inner.next_frame() {
+            Err(e) => Err(napi::Error::from_reason(e.to_string())),
+            Ok(None) => Ok(None),
+            Ok(Some(f)) => {
+                let channels = f.channels.len() as u32;
+                let frame_count = f.len() as u32;
+                Ok(Some(StreamFrame {
+                    samples: Int32Array::new(f.interleaved()),
+                    channels,
+                    frame_count,
+                    sample_rate: f.sample_rate,
+                    bits_per_sample: f.bits_per_sample as u32,
+                }))
+            }
+        }
+    }
+
+    /// Whether the stream had no `fLaC` header and was read from frames alone.
+    #[napi(getter)]
+    pub fn headerless(&self) -> bool {
+        self.inner.is_headerless()
+    }
+
+    /// Bytes buffered but not yet decoded.
+    #[napi(getter)]
+    pub fn buffered(&self) -> u32 {
+        self.inner.buffered() as u32
+    }
 }
 
 /// Version of the native `kryx-flac` core crate.

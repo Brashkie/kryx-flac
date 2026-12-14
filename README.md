@@ -116,6 +116,27 @@ For the AVX ceiling on your own machine, build with native codegen:
 RUSTFLAGS="-C target-cpu=native" npm run build
 ```
 
+### Streaming
+
+Decode as bytes arrive, without holding the file in memory:
+
+```ts
+import { StreamDecoder } from '@kryxjs/codecs-flac'
+
+const dec = new StreamDecoder()
+for await (const chunk of readable) {
+  dec.feed(chunk)
+  for (let f = dec.nextFrame(); f; f = dec.nextFrame()) play(f.samples)
+}
+dec.finish()
+for (let f = dec.nextFrame(); f; f = dec.nextFrame()) play(f.samples)
+```
+
+It also plays **headerless** streams — a capture that joins mid-broadcast, with
+no `fLaC` marker — by reading the parameters from the frame headers. To produce
+such a stream, encode with `selfDescribingFrames: true`, which writes the rate
+and bit depth into every frame.
+
 ### Conformance & robustness
 
 Validated against the **official FLAC decoder testbench**

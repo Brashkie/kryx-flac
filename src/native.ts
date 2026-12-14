@@ -84,6 +84,44 @@ export interface EncodeOptions {
   blockSize?: number
   /** VORBIS_COMMENT tags to embed. */
   tags?: FlacTag[]
+  /**
+   * Write the sample rate and bit depth into every frame header, so a decoder
+   * joining mid-stream can play it without the file header. Off by default.
+   */
+  selfDescribingFrames?: boolean
+}
+
+/** One frame from {@link StreamDecoder}. */
+export interface StreamFrame {
+  /** Interleaved samples for this frame. */
+  samples: Int32Array
+  /** Number of channels. */
+  channels: number
+  /** Number of interchannel samples in this frame. */
+  frameCount: number
+  /** Sample rate in Hz. */
+  sampleRate: number
+  /** Bits per sample. */
+  bitsPerSample: number
+}
+
+/** Incremental decoder; see {@link StreamDecoder}. */
+export interface StreamDecoderCtor {
+  new (): StreamDecoderInstance
+}
+
+/** Instance side of the incremental decoder. */
+export interface StreamDecoderInstance {
+  /** Add freshly received bytes. */
+  feed(chunk: Buffer): void
+  /** Declare that no more bytes are coming. */
+  finish(): void
+  /** Next complete frame, or null when more input is needed / stream drained. */
+  nextFrame(): StreamFrame | null
+  /** Whether the stream had no file header and was read from frames alone. */
+  readonly headerless: boolean
+  /** Bytes buffered but not yet decoded. */
+  readonly buffered: number
 }
 
 /** The native addon surface. */
@@ -94,6 +132,7 @@ export interface NativeBindings {
   encode(samples: Int32Array, channels: number, opts: EncodeOptions): Buffer
   verify(input: Buffer): boolean | null
   coreVersion(): string
+  FlacStreamDecoder: StreamDecoderCtor
 }
 
 export const native = addon as unknown as NativeBindings

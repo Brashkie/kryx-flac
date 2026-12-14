@@ -7,6 +7,8 @@ const decodeMock = vi.hoisted(() => vi.fn())
 vi.mock('../../index.js', () => ({
   decode: decodeMock,
   coreVersion: () => '0.1.0',
+  // The SDK re-exports the native class at module load, so the mock must have it.
+  FlacStreamDecoder: class {},
 }))
 
 import { VERSION, decode } from '../../src/index.js'
@@ -54,6 +56,6 @@ describe('decode (unit)', () => {
   })
 
   it('exposes the package VERSION', () => {
-    expect(VERSION).toBe('0.4.0')
+    expect(VERSION).toBe('0.5.0')
   })
 })

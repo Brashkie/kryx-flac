@@ -25,6 +25,9 @@ pub struct FrameHeader {
     pub block_size: u32,
     /// Bits per sample for this frame.
     pub bits_per_sample: u32,
+    /// Sample rate declared by this frame's header, or 0 when the header defers
+    /// to STREAMINFO (the usual case).
+    pub sample_rate: u32,
     /// Channel layout / decorrelation.
     pub channels: ChannelAssignment,
 }
@@ -32,6 +35,11 @@ pub struct FrameHeader {
 const BLOCK_SIZE_TABLE: [u32; 16] = [
     0, 192, 576, 1152, 2304, 4608, 0, 0, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768,
 ];
+/// Sample rates for header codes 1..=11; 0 means "see STREAMINFO".
+const SAMPLE_RATE_TABLE: [u32; 12] = [
+    0, 88200, 176400, 192000, 8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000,
+];
+
 const BPS_TABLE: [u32; 8] = [0, 8, 12, 0, 16, 20, 24, 32];
 
 /// Read a FLAC/UTF-8-style coded number (used for the frame/sample number).
@@ -77,17 +85,16 @@ pub fn read_frame_header(r: &mut BitReader, info: &StreamInfo) -> Result<FrameHe
         _ => BLOCK_SIZE_TABLE[bs_code],
     };
 
-    // Sample rate from the header, when the code says so (we don't need the
-    // value, but must consume the bits).
-    match sr_code {
-        12 => {
-            r.read(8)?;
-        }
-        13 | 14 => {
-            r.read(16)?;
-        }
-        _ => {}
-    }
+    // Sample rate: either a table entry, or spelled out in the header. Code 0
+    // defers to STREAMINFO, which headerless streams do not have.
+    let sample_rate = match sr_code {
+        0 => 0,
+        12 => r.read(8)? as u32 * 1000,
+        13 => r.read(16)? as u32,
+        14 => r.read(16)? as u32 * 10,
+        15 => return Err(FlacError::Reserved("sample rate code")),
+        c => SAMPLE_RATE_TABLE[c as usize],
+    };
 
     let _crc8 = r.read(8)?;
 
@@ -109,6 +116,7 @@ pub fn read_frame_header(r: &mut BitReader, info: &StreamInfo) -> Result<FrameHe
         block_size,
         bits_per_sample,
         channels,
+        sample_rate,
     })
 }
 

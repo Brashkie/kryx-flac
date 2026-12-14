@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.5.0] — 2026-12-14
+
+Streaming (M6): decode incrementally, and play streams that have no file header.
+
+### Added
+- **`StreamDecoder`** — push bytes with `feed`, pull frames with `next_frame`.
+  Memory stays bounded by one frame plus what is buffered, so arbitrarily long
+  streams decode without holding the file. Exposed in the SDK as a
+  `StreamDecoder` class (`feed` / `nextFrame` / `finish`, `headerless`,
+  `buffered`).
+- **Headerless streams**: a capture that joins mid-broadcast — no `fLaC` marker,
+  no STREAMINFO — now decodes by taking the stream's parameters from the first
+  frame header. This closes the last gap the official corpus reported: both
+  headerless test files decode, and file 10 is bit-exact against FFmpeg.
+- **`EncodeOptions.self_describing_frames`** (`selfDescribingFrames` in the SDK):
+  write the sample rate and bit depth into every frame header, so what we encode
+  can itself be joined mid-stream. Off by default, so output is unchanged.
+- `FrameHeader.sample_rate` is now parsed rather than discarded.
+
+### Changed
+- Frame decoding was split into a strict variant that propagates errors (so the
+  streaming decoder can tell "feed me more" from "corrupt") and the lenient
+  wrapper whole-buffer decoding uses. A short read at the end of a buffer now
+  ends decoding cleanly instead of erroring.
+
 ## [0.4.0] — 2026-12-14
 
 Conformance (M6): validated against the official FLAC decoder testbench, which

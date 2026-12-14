@@ -102,6 +102,27 @@ npm run lint           # biome
 cargo bench -p kryx-flac   # throughput de encode + decode (Criterion)
 ```
 
+### Streaming
+
+Decodifica según llegan los bytes, sin cargar el archivo en memoria:
+
+```ts
+import { StreamDecoder } from '@kryxjs/codecs-flac'
+
+const dec = new StreamDecoder()
+for await (const chunk of readable) {
+  dec.feed(chunk)
+  for (let f = dec.nextFrame(); f; f = dec.nextFrame()) reproducir(f.samples)
+}
+dec.finish()
+for (let f = dec.nextFrame(); f; f = dec.nextFrame()) reproducir(f.samples)
+```
+
+También reproduce streams **sin cabecera** — un capture que entra a mitad de
+transmisión, sin marcador `fLaC` — tomando los parámetros de los headers de
+frame. Para generar un stream así, codifica con `selfDescribingFrames: true`,
+que escribe frecuencia y profundidad en cada frame.
+
 ### Conformidad y robustez
 
 Validado contra el **testbench oficial de decodificadores FLAC**

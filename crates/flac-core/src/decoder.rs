@@ -190,19 +190,18 @@ pub fn decode_range(data: &[u8], start: u64, count: u64) -> Result<FlacAudio> {
 
 /// Decode a single frame at the reader's current position, verifying CRCs.
 /// Returns `Ok(None)` when a frame can't be started (bad sync / EOF / padding).
-fn decode_one_frame(r: &mut BitReader, info: &StreamInfo) -> Result<Option<(u32, Vec<Vec<i32>>)>> {
+/// Decode one frame, propagating every error. Returns the block size, the
+/// frame's declared sample rate (0 = defer to STREAMINFO) and the planar audio.
+///
+/// The streaming decoder needs `UnexpectedEof` to mean "feed me more bytes",
+/// so unlike [`decode_one_frame`] this never swallows errors.
+pub(crate) fn decode_frame_strict(
+    r: &mut BitReader,
+    info: &StreamInfo,
+) -> Result<(u32, u32, Vec<Vec<i32>>)> {
     r.align_to_byte();
     let frame_start = r.byte_pos();
-
-    // Need at least a sync code to attempt another frame.
-    if r.bit_pos() + 14 > r.bit_len() {
-        return Ok(None);
-    }
-
-    let header = match read_frame_header(r, info) {
-        Ok(h) => h,
-        Err(_) => return Ok(None),
-    };
+    let header = read_frame_header(r, info)?;
 
     // Verify the header CRC-8 (over the header bytes, excluding the CRC byte).
     let after_header = r.byte_pos();
@@ -272,5 +271,23 @@ fn decode_one_frame(r: &mut BitReader, info: &StreamInfo) -> Result<Option<(u32,
         return Err(FlacError::CrcMismatch("frame"));
     }
 
-    Ok(Some((header.block_size, frame_channels)))
+    Ok((header.block_size, header.sample_rate, frame_channels))
+}
+
+/// Decode one frame for whole-buffer decoding: a bad sync or a short read means
+/// "no more frames" (padding or a truncated tail), anything else is an error.
+fn decode_one_frame(r: &mut BitReader, info: &StreamInfo) -> Result<Option<(u32, Vec<Vec<i32>>)>> {
+    r.align_to_byte();
+    if r.bit_pos() + 14 > r.bit_len() {
+        return Ok(None);
+    }
+    let save = r.bit_pos();
+    match decode_frame_strict(r, info) {
+        Ok((bs, _sr, channels)) => Ok(Some((bs, channels))),
+        Err(FlacError::BadSync) | Err(FlacError::UnexpectedEof) => {
+            r.seek_bit(save);
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
 }
