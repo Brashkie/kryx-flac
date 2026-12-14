@@ -22,6 +22,8 @@ fn roundtrip(flac: &[u8], name: &str) {
         back.info.bits_per_sample, original.info.bits_per_sample,
         "{name}: bps"
     );
+    // Our encoder records the audio MD5, so the stream verifies like `flac -t`.
+    assert_eq!(back.verify_md5(), Some(true), "{name}: MD5 verification");
 }
 
 #[test]

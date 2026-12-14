@@ -32,7 +32,7 @@ pub struct FrameHeader {
 const BLOCK_SIZE_TABLE: [u32; 16] = [
     0, 192, 576, 1152, 2304, 4608, 0, 0, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768,
 ];
-const BPS_TABLE: [u32; 8] = [0, 8, 12, 0, 16, 20, 24, 0];
+const BPS_TABLE: [u32; 8] = [0, 8, 12, 0, 16, 20, 24, 32];
 
 /// Read a FLAC/UTF-8-style coded number (used for the frame/sample number).
 fn read_utf8_number(r: &mut BitReader) -> Result<u64> {

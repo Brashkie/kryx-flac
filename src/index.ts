@@ -53,5 +53,13 @@ export function encode(samples: Int32Array, channels: number, opts: EncodeOption
   return native.encode(samples, channels, opts)
 }
 
+/**
+ * Decode and check the audio against the MD5 recorded in the stream — the same
+ * integrity check `flac -t` performs. Returns `null` if the file records no MD5.
+ */
+export function verify(data: Uint8Array): boolean | null {
+  return native.verify(toBuffer(data))
+}
+
 /** Version of the `@kryxjs/codecs-flac` package. */
-export const VERSION = '0.3.3'
+export const VERSION = '0.4.0'

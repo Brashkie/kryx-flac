@@ -88,6 +88,9 @@ pub struct FlacMetadata {
     pub pictures: Vec<FlacPicture>,
     /// Seek points declared in the SEEKTABLE (placeholders removed).
     pub seek_points: Vec<FlacSeekPoint>,
+    /// Lowercase hex MD5 of the unencoded audio from STREAMINFO; empty when the
+    /// encoder recorded none.
+    pub md5: String,
 }
 
 fn map_tags(tags: Vec<(String, String)>) -> Vec<FlacTag> {
@@ -161,6 +164,11 @@ pub fn read_metadata(input: Buffer) -> napi::Result<FlacMetadata> {
         vendor: m.vendor,
         tags: map_tags(m.tags),
         pictures: map_pictures(m.pictures),
+        md5: if m.stream_info.md5 == [0u8; 16] {
+            String::new()
+        } else {
+            m.stream_info.md5.iter().map(|b| format!("{b:02x}")).collect()
+        },
         seek_points: m
             .seek_points
             .into_iter()
@@ -201,6 +209,16 @@ pub fn encode(samples: Int32Array, channels: u32, opts: EncodeOptions) -> napi::
     let out = kryx_flac::encode_interleaved(samples.as_ref(), channels as usize, &core)
         .map_err(|e| napi::Error::from_reason(e.to_string()))?;
     Ok(out.into())
+}
+
+/// Decode and check the audio against the MD5 stored in STREAMINFO — the same
+/// integrity check `flac -t` performs. Returns `null` when the stream records
+/// no MD5. Costs a full decode plus a hash, so it is a separate call.
+#[napi]
+pub fn verify(input: Buffer) -> napi::Result<Option<bool>> {
+    let audio =
+        kryx_flac::decode(input.as_ref()).map_err(|e| napi::Error::from_reason(e.to_string()))?;
+    Ok(audio.verify_md5())
 }
 
 /// Version of the native `kryx-flac` core crate.

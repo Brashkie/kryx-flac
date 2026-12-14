@@ -36,6 +36,7 @@ mod decoder;
 mod encoder;
 mod error;
 mod frame;
+mod md5;
 mod metadata;
 mod subframe;
 

@@ -28,8 +28,11 @@ pub struct FlacAudio {
 
 impl FlacAudio {
     /// Number of interchannel samples (frames).
+    ///
+    /// The shortest channel wins, so the accessors below can never index past a
+    /// channel even if a malformed stream produced ragged ones.
     pub fn frame_count(&self) -> usize {
-        self.channels.first().map_or(0, Vec::len)
+        self.channels.iter().map(Vec::len).min().unwrap_or(0)
     }
 
     /// Channel-interleaved samples: `ch0[0], ch1[0], …, ch0[1], ch1[1], …`.
@@ -51,6 +54,39 @@ impl FlacAudio {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(key))
             .map(|(_, v)| v.as_str())
+    }
+
+    /// MD5 of the decoded audio in FLAC's canonical layout: samples interleaved,
+    /// each a little-endian signed integer of `ceil(bits_per_sample / 8)` bytes.
+    pub fn audio_md5(&self) -> [u8; 16] {
+        let bytes = self.info.bits_per_sample.div_ceil(8) as usize;
+        let n = self.frame_count();
+        let mut hasher = crate::md5::Md5::new();
+        let mut chunk: Vec<u8> = Vec::with_capacity(self.channels.len() * bytes * 1024);
+        for i in 0..n {
+            for ch in &self.channels {
+                let v = ch[i] as i64;
+                chunk.extend_from_slice(&v.to_le_bytes()[..bytes]);
+            }
+            if chunk.len() >= 32 * 1024 {
+                hasher.update(&chunk);
+                chunk.clear();
+            }
+        }
+        hasher.update(&chunk);
+        hasher.finish()
+    }
+
+    /// Check the decoded audio against the MD5 recorded in STREAMINFO.
+    ///
+    /// Returns `None` when the stream stores no MD5 (all zeros), otherwise
+    /// whether the decoded audio matches it — the FLAC spec's own integrity
+    /// check, the same one `flac -t` performs.
+    pub fn verify_md5(&self) -> Option<bool> {
+        if self.info.md5 == [0u8; 16] {
+            return None;
+        }
+        Some(self.audio_md5() == self.info.md5)
     }
 }
 
@@ -174,6 +210,16 @@ fn decode_one_frame(r: &mut BitReader, info: &StreamInfo) -> Result<Option<(u32,
     let stored_crc8 = r.bytes(after_header - 1, after_header)?[0];
     if crc8(header_bytes) != stored_crc8 {
         return Err(FlacError::CrcMismatch("header"));
+    }
+
+    // A frame must carry exactly the channel count STREAMINFO declares; a
+    // mismatch means a malformed stream (and would leave ragged channels).
+    let frame_channels_count = match header.channels {
+        ChannelAssignment::Independent(nch) => nch,
+        _ => 2,
+    };
+    if frame_channels_count != info.channels {
+        return Err(FlacError::Reserved("frame channel count != STREAMINFO"));
     }
 
     let bs = header.block_size as usize;

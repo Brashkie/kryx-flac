@@ -20,6 +20,9 @@ pub struct StreamInfo {
     pub min_block_size: u16,
     /// Maximum block size (samples).
     pub max_block_size: u16,
+    /// MD5 of the unencoded audio, as stored in STREAMINFO. All zeros means the
+    /// encoder did not record one.
+    pub md5: [u8; 16],
 }
 
 /// A picture attached to the stream (PICTURE metadata block), e.g. cover art.
@@ -85,7 +88,19 @@ impl FlacMetadata {
 /// Read the `fLaC` marker and every metadata block, returning the parsed
 /// metadata. Leaves `r` positioned at the first audio frame.
 pub fn read_until_audio(r: &mut BitReader) -> Result<FlacMetadata> {
-    // "fLaC"
+    // Locate the "fLaC" marker. Most streams start with it, but files in the
+    // wild often carry an ID3 tag (or other junk) ahead of it, so scan forward.
+    let start = r.byte_pos();
+    let end = r.bit_len() / 8;
+    let data = r.bytes(start, end)?;
+    let offset = if data.starts_with(b"fLaC") {
+        0
+    } else {
+        data.windows(4)
+            .position(|w| w == b"fLaC")
+            .ok_or(FlacError::BadMagic)?
+    };
+    r.seek_bit((start + offset) * 8);
     if r.read(32)? != 0x664C6143 {
         return Err(FlacError::BadMagic);
     }
@@ -137,6 +152,10 @@ fn read_stream_info(r: &mut BitReader) -> Result<StreamInfo> {
     let channels = (r.read(3)? + 1) as u8;
     let bits_per_sample = (r.read(5)? + 1) as u8;
     let total_samples = r.read(36)?;
+    let mut md5 = [0u8; 16];
+    for byte in &mut md5 {
+        *byte = r.read(8)? as u8;
+    }
     Ok(StreamInfo {
         sample_rate,
         channels,
@@ -144,6 +163,7 @@ fn read_stream_info(r: &mut BitReader) -> Result<StreamInfo> {
         total_samples,
         min_block_size,
         max_block_size,
+        md5,
     })
 }
 

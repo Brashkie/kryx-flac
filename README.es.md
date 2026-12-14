@@ -102,6 +102,32 @@ npm run lint           # biome
 cargo bench -p kryx-flac   # throughput de encode + decode (Criterion)
 ```
 
+### Conformidad y robustez
+
+Validado contra el **testbench oficial de decodificadores FLAC**
+([ietf-wg-cellar/flac-test-files](https://github.com/ietf-wg-cellar/flac-test-files)):
+los 64 archivos del subset decodifican y verifican contra el MD5 guardado en su
+STREAMINFO — la comprobación de integridad del propio spec — y los 64 se
+re-codifican sin pérdida con nuestro encoder. Todos los archivos malformados se
+rechazan o se detectan; ninguno revienta.
+
+```sh
+./scripts/conformance.sh   # baja el corpus (~440 MB, CC0) y lo corre
+```
+
+Limitaciones conocidas: streams sin cabecera (multicast, sin marcador `fLaC`) y
+streams que cambian frecuencia, canales o profundidad a mitad de reproducción.
+
+El decoder además está fuzz-testeado (`tests/robustness.rs`): nunca paniquea con
+entrada aleatoria, truncada o con bits volteados — solo devuelve error.
+
+```ts
+import { verify, readMetadata } from '@kryxjs/codecs-flac'
+
+verify(bytes)             // true / false / null (el stream no guarda MD5)
+readMetadata(bytes).md5   // el digest guardado, en hex
+```
+
 ### Rendimiento
 
 Medido con `cargo bench` sobre 1 s de estéreo a 44.1 kHz. El encode bajó de

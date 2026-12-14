@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 // Integration tests for the M3 surface (metadata, seeking, CRC) through the
 // real compiled addon and the public SDK.
-import { decode, decodeRange, readMetadata } from '../../src/index.js'
+import { decode, decodeRange, encode, readMetadata, verify } from '../../src/index.js'
 
 const dir = join(__dirname, '..', 'fixtures')
 const read = (name: string) => readFileSync(join(dir, name))
@@ -58,5 +58,32 @@ describe('decodeRange (seeking)', () => {
       const e = Math.min(start + count, 8000) * ch
       expect([...got]).toEqual([...full.subarray(s, e)])
     }
+  })
+})
+
+describe('verify (MD5 integrity)', () => {
+  it('confirms a stream that carries an MD5', () => {
+    // Our own encoder records the audio MD5.
+    const samples = new Int32Array(2000)
+    for (let i = 0; i < samples.length; i++) samples[i] = ((i * 11) % 900) - 450
+    const flac = encode(samples, 1, { sampleRate: 16000, bitsPerSample: 16 })
+    expect(verify(flac)).toBe(true)
+    expect(readMetadata(flac).md5).toMatch(/^[0-9a-f]{32}$/)
+  })
+
+  it('detects corruption', () => {
+    const samples = new Int32Array(2000)
+    for (let i = 0; i < samples.length; i++) samples[i] = ((i * 11) % 900) - 450
+    const flac = encode(samples, 1, { sampleRate: 16000, bitsPerSample: 16 })
+    // Flip a bit in the audio; CRC or MD5 must catch it.
+    const bad = Buffer.from(flac)
+    bad[bad.length - 20] ^= 0x10
+    let caught = false
+    try {
+      caught = verify(bad) === false
+    } catch {
+      caught = true // CRC rejected it first
+    }
+    expect(caught).toBe(true)
   })
 })

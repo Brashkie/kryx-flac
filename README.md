@@ -116,11 +116,31 @@ For the AVX ceiling on your own machine, build with native codegen:
 RUSTFLAGS="-C target-cpu=native" npm run build
 ```
 
-### Robustness
+### Conformance & robustness
 
-The decoder is fuzz-tested (`tests/robustness.rs`): it never panics on random,
-truncated or bit-flipped input — it only returns an error — and random valid PCM
-(8–24-bit, mono/stereo) round-trips losslessly.
+Validated against the **official FLAC decoder testbench**
+([ietf-wg-cellar/flac-test-files](https://github.com/ietf-wg-cellar/flac-test-files)):
+all 64 subset files decode and verify against the MD5 stored in their
+STREAMINFO — the spec's own integrity check — and all 64 re-encode losslessly
+through our encoder. Every malformed file is rejected or flagged; none crash.
+
+```sh
+./scripts/conformance.sh   # fetches the corpus (~440 MB, CC0) and runs it
+```
+
+Known gaps: headerless (multicast) streams with no `fLaC` marker, and streams
+that change sample rate, channel count or bit depth mid-stream.
+
+The decoder is also fuzz-tested (`tests/robustness.rs`): it never panics on
+random, truncated or bit-flipped input — it only returns an error — and random
+valid PCM (8–24-bit, mono/stereo) round-trips losslessly.
+
+```ts
+import { verify, readMetadata } from '@kryxjs/codecs-flac'
+
+verify(bytes)             // true / false / null (stream records no MD5)
+readMetadata(bytes).md5   // the stored digest, as hex
+```
 
 ## Roadmap
 

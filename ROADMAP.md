@@ -45,9 +45,15 @@ dependency-free. See `PERF.md` for the numbers and the decisions.
 - **Done** (0.3.3): fuzz/robustness tests — decoder never panics on random /
   truncated / bit-flipped input; random-PCM round-trip is lossless across
   8–24-bit, mono/stereo.
-- **Remaining**: incremental/streaming decode (decode frame-by-frame without
-  buffering the whole file), a WASM target + npm entry point, and running the
-  official FLAC test-vector corpus as conformance fixtures.
+- **Done** (0.4.0): the official FLAC testbench runs green — 64/64 subset files
+  decode and MD5-verify, 64/64 re-encode losslessly, all malformed files handled.
+  It found and fixed three real gaps: 32-bit audio (sample-size code 7), a panic
+  on frames whose channel count disagreed with STREAMINFO, and files with junk
+  (e.g. an ID3 tag) before the `fLaC` marker. Added MD5 verification end to end
+  and wasted-bits coding in the encoder.
+- **Remaining**: incremental/streaming decode (frame-by-frame, no full buffer) —
+  which also covers headerless multicast streams — plus mid-stream format
+  changes, and a WASM target + npm entry point.
 
 ## M6 — Streaming + full conformance
 Incremental/streaming decode (frame-by-frame, no full-file buffer), 24/32-bit

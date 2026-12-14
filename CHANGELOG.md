@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.4.0] — 2026-12-14
+
+Conformance (M6): validated against the official FLAC decoder testbench, which
+found three real gaps — all fixed.
+
+### Added
+- **MD5 integrity verification**, the FLAC spec's own check (what `flac -t`
+  does): `StreamInfo.md5`, `FlacAudio::audio_md5()` / `verify_md5()`, and
+  `verify()` in the SDK; `readMetadata().md5` exposes the stored digest as hex.
+  MD5 is implemented in-crate (RFC 1321, tested against its vectors) — still no
+  dependencies.
+- **The encoder now records the audio MD5**, so streams it writes verify in any
+  decoder, ours included.
+- **Wasted-bits coding** in the encoder: samples sharing trailing zero bits are
+  shifted before coding. On the corpus's wasted-bits file this cut our output
+  from 471 KB to 271 KB (−42%).
+- `tests/conformance.rs` + `scripts/conformance.sh`: runs the official testbench
+  (~440 MB, CC0, not vendored — the tests skip when it is absent).
+
+### Fixed
+- **32-bit audio**: sample-size code 7 was treated as reserved; it is 32 bits per
+  RFC 9639. Such files failed to decode at all.
+- **Panic on malformed streams**: a frame whose channel count disagreed with
+  STREAMINFO produced ragged channels and an out-of-bounds index. Such frames are
+  now rejected, and `frame_count()` is clamped to the shortest channel.
+- **Junk before the `fLaC` marker** is now skipped, so files carrying an ID3 tag
+  (common in the wild) decode instead of being rejected.
+
+### Conformance status
+64/64 official subset files decode and MD5-verify, and all 64 re-encode
+losslessly through our encoder. All 11 malformed files are rejected or flagged,
+none crash. Known gaps: headerless (multicast) streams with no `fLaC` marker, and
+streams that change sample rate/channels/bit depth mid-stream.
+
 ## [0.3.3] — 2026-12-13
 
 Robustness (M6 start) and a measured-then-rejected SIMD experiment (M5 phase 3).

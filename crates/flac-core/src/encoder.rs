@@ -68,7 +68,8 @@ pub fn encode(channels: &[Vec<i32>], opts: &EncodeOptions) -> Result<Vec<u8>> {
 
     let mut w = BitWriter::new();
     w.write(0x664C_6143, 32); // "fLaC"
-    write_stream_info(&mut w, opts, nch, total as u64, min_block, max_block);
+    let md5 = audio_md5(channels, opts.bits_per_sample);
+    write_stream_info(&mut w, opts, nch, total as u64, min_block, max_block, md5);
     if !opts.tags.is_empty() {
         write_vorbis_comment(&mut w, opts);
     }
@@ -109,6 +110,7 @@ fn write_stream_info(
     total: u64,
     min_block: u32,
     max_block: u32,
+    md5: [u8; 16],
 ) {
     // Metadata block header: last? (set only if no VORBIS_COMMENT follows).
     let last = opts.tags.is_empty();
@@ -124,10 +126,31 @@ fn write_stream_info(
     w.write((nch as u64) - 1, 3);
     w.write((opts.bits_per_sample as u64) - 1, 5);
     w.write_wide(total, 36);
-    // MD5 of the unencoded audio: 0 = "not computed" (allowed by the spec).
-    for _ in 0..16 {
-        w.write(0, 8);
+    // MD5 of the unencoded audio, so decoders (and `flac -t`) can verify us.
+    for byte in md5 {
+        w.write(byte as u64, 8);
     }
+}
+
+/// MD5 of the audio in FLAC's canonical layout: samples interleaved, each a
+/// little-endian signed integer of `ceil(bits_per_sample / 8)` bytes.
+fn audio_md5(channels: &[Vec<i32>], bits_per_sample: u8) -> [u8; 16] {
+    let bytes = bits_per_sample.div_ceil(8) as usize;
+    let n = channels.first().map_or(0, Vec::len);
+    let mut hasher = crate::md5::Md5::new();
+    let mut chunk: Vec<u8> = Vec::with_capacity(32 * 1024 + 64);
+    for i in 0..n {
+        for ch in channels {
+            let v = ch[i] as i64;
+            chunk.extend_from_slice(&v.to_le_bytes()[..bytes]);
+        }
+        if chunk.len() >= 32 * 1024 {
+            hasher.update(&chunk);
+            chunk.clear();
+        }
+    }
+    hasher.update(&chunk);
+    hasher.finish()
 }
 
 fn write_vorbis_comment(w: &mut BitWriter, opts: &EncodeOptions) {
@@ -217,9 +240,15 @@ enum Sub {
 
 /// A subframe's samples, its bit depth, the chosen encoding and its bit cost.
 struct ChannelPlan {
+    /// Samples already shifted right by `wasted`.
     x: Vec<i32>,
+    /// Effective bit depth after removing `wasted` bits.
     bps: u32,
     sub: Sub,
+    /// FLAC "wasted bits": trailing zero bits common to every sample.
+    wasted: u32,
+    /// Estimated coded size, wasted-bit count included.
+    bits: u64,
 }
 
 /// Plan a whole frame: pick the stereo channel assignment (for 2 channels) and
@@ -239,10 +268,10 @@ fn plan_frame(
             .map(|i| ((l[i] as i64 + r[i] as i64) >> 1) as i32)
             .collect();
 
-        let pl = plan_subframe(&l, bps);
-        let pr = plan_subframe(&r, bps);
-        let pm = plan_subframe(&mid, bps);
-        let ps = plan_subframe(&side, bps + 1);
+        let pl = plan_channel(l, bps);
+        let pr = plan_channel(r, bps);
+        let pm = plan_channel(mid, bps);
+        let ps = plan_channel(side, bps + 1);
 
         let indep = pl.bits + pr.bits;
         let left_side = pl.bits + ps.bits;
@@ -250,24 +279,54 @@ fn plan_frame(
         let mid_side = pm.bits + ps.bits;
         let best = indep.min(left_side).min(right_side).min(mid_side);
 
-        let cp = |x: Vec<i32>, bps: u32, p: Plan| ChannelPlan { x, bps, sub: p.sub };
         if best == mid_side {
-            (10, vec![cp(mid, bps, pm), cp(side, bps + 1, ps)])
+            (10, vec![pm, ps])
         } else if best == left_side {
-            (8, vec![cp(l, bps, pl), cp(side, bps + 1, ps)])
+            (8, vec![pl, ps])
         } else if best == right_side {
-            (9, vec![cp(side, bps + 1, ps), cp(r, bps, pr)])
+            (9, vec![ps, pr])
         } else {
-            (1, vec![cp(l, bps, pl), cp(r, bps, pr)])
+            (1, vec![pl, pr])
         }
     } else {
         let mut subs = Vec::with_capacity(nch);
         for ch in channels.iter().take(nch) {
-            let x = ch[pos..pos + n].to_vec();
-            let p = plan_subframe(&x, bps);
-            subs.push(ChannelPlan { x, bps, sub: p.sub });
+            subs.push(plan_channel(ch[pos..pos + n].to_vec(), bps));
         }
         ((nch - 1) as u64, subs)
+    }
+}
+
+/// Trailing zero bits common to every sample (FLAC "wasted bits").
+fn wasted_bits(x: &[i32]) -> u32 {
+    let mut mask: u32 = 0;
+    for &v in x {
+        mask |= v as u32;
+    }
+    if mask == 0 {
+        0 // all-zero block: CONSTANT already codes it in nothing
+    } else {
+        mask.trailing_zeros()
+    }
+}
+
+/// Strip the wasted bits from a channel, then plan its subframe at the reduced
+/// bit depth. Writing the wasted count costs `wasted` extra bits.
+fn plan_channel(x: Vec<i32>, bps: u32) -> ChannelPlan {
+    let wasted = wasted_bits(&x).min(bps.saturating_sub(1));
+    let x = if wasted > 0 {
+        x.iter().map(|&v| v >> wasted).collect()
+    } else {
+        x
+    };
+    let eff_bps = bps - wasted;
+    let p = plan_subframe(&x, eff_bps);
+    ChannelPlan {
+        x,
+        bps: eff_bps,
+        sub: p.sub,
+        wasted,
+        bits: p.bits + wasted as u64,
     }
 }
 
@@ -320,34 +379,37 @@ fn emit_subframe(w: &mut BitWriter, cp: &ChannelPlan) {
     let bps = cp.bps;
     let x = &cp.x;
     let n = x.len();
+
+    let type_code: u64 = match &cp.sub {
+        Sub::Constant(_) => 0b000000,
+        Sub::Verbatim => 0b000001,
+        Sub::Fixed { order, .. } => 0b001000 | *order as u64,
+        Sub::Lpc(l) => 0b100000 | (l.order as u64 - 1),
+    };
+
+    w.write(0, 1); // mandatory zero padding bit
+    w.write(type_code, 6);
+    if cp.wasted > 0 {
+        w.write(1, 1); // wasted-bits flag, then the count in unary
+        w.write_unary(cp.wasted - 1);
+    } else {
+        w.write(0, 1);
+    }
+
     match &cp.sub {
-        Sub::Constant(v) => {
-            w.write(0, 1);
-            w.write(0, 6); // CONSTANT
-            w.write(0, 1);
-            w.write_signed(*v as i64, bps);
-        }
+        Sub::Constant(v) => w.write_signed(*v as i64, bps),
         Sub::Verbatim => {
-            w.write(0, 1);
-            w.write(0b000001, 6); // VERBATIM
-            w.write(0, 1);
             for &s in x {
                 w.write_signed(s as i64, bps);
             }
         }
         Sub::Fixed { order, residual } => {
-            w.write(0, 1);
-            w.write(0b001000 | *order as u64, 6); // FIXED
-            w.write(0, 1);
             for &s in x.iter().take(*order) {
                 w.write_signed(s as i64, bps);
             }
             write_residual(w, residual, *order, n);
         }
         Sub::Lpc(l) => {
-            w.write(0, 1);
-            w.write(0b100000 | (l.order as u64 - 1), 6); // LPC
-            w.write(0, 1);
             for &s in x.iter().take(l.order) {
                 w.write_signed(s as i64, bps);
             }
