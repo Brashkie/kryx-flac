@@ -78,6 +78,45 @@ fn official_subset_reencodes_losslessly() {
     }
 }
 
+/// The corpus's "uncommon" streams change sample rate, channel count or bit
+/// depth partway through. They carry no MD5 (the format is not constant), so
+/// the contract is: the streaming decoder consumes all of them without error
+/// and reports each frame's own format.
+#[test]
+fn uncommon_streams_decode_completely() {
+    let Some(root) = corpus() else {
+        eprintln!("skipping: set FLAC_TEST_FILES (see scripts/conformance.sh)");
+        return;
+    };
+    let dir = root.join("uncommon");
+    if !dir.is_dir() {
+        return;
+    }
+    for f in flac_files(&dir) {
+        let name = f.file_name().unwrap().to_string_lossy();
+        let data = std::fs::read(&f).unwrap();
+        let mut dec = kryx_flac::StreamDecoder::new();
+        dec.feed(&data);
+        dec.finish();
+
+        let mut frames = 0usize;
+        loop {
+            match dec.next_frame() {
+                Ok(Some(_)) => frames += 1,
+                Ok(None) => break,
+                Err(e) => panic!("{name}: streaming failed: {e}"),
+            }
+        }
+        assert!(frames > 0, "{name}: no frames decoded");
+        assert_eq!(
+            dec.buffered(),
+            0,
+            "{name}: {} bytes left undecoded",
+            dec.buffered()
+        );
+    }
+}
+
 #[test]
 fn malformed_files_are_rejected_not_fatal() {
     let Some(root) = corpus() else {

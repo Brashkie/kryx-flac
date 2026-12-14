@@ -123,6 +123,11 @@ transmisión, sin marcador `fLaC` — tomando los parámetros de los headers de
 frame. Para generar un stream así, codifica con `selfDescribingFrames: true`,
 que escribe frecuencia y profundidad en cada frame.
 
+Un stream puede además **cambiar de formato a mitad**: cada frame reporta su
+propio `sampleRate`, `bitsPerSample` y número de canales, así el consumidor
+sigue el cambio en vez de fallar. (El `decode` de buffer completo sí lo rechaza:
+devuelve una sola descripción de stream y no puede representar el cambio.)
+
 ### Conformidad y robustez
 
 Validado contra el **testbench oficial de decodificadores FLAC**

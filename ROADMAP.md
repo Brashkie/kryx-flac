@@ -55,8 +55,10 @@ dependency-free. See `PERF.md` for the numbers and the decisions.
   plus headerless (mid-broadcast) streams, which closes the corpus's last gap:
   both headerless test files decode, one verified bit-exact against FFmpeg.
   Encoding can now emit self-describing frames for broadcast.
-- **Remaining**: mid-stream format changes (sample rate / channels / bit depth),
-  and a WASM target + npm entry point.
+- **Done** (0.6.0): mid-stream format changes — `StreamDecoder` follows a switch
+  of sample rate, channel count or bit depth and reports each frame's own
+  format. All four corpus files for this now decode to the last byte.
+- **Remaining**: a WASM target + npm entry point.
 
 ## M6 — Streaming + full conformance
 Incremental/streaming decode (frame-by-frame, no full-file buffer), 24/32-bit

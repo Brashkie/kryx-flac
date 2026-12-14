@@ -137,6 +137,11 @@ no `fLaC` marker — by reading the parameters from the frame headers. To produc
 such a stream, encode with `selfDescribingFrames: true`, which writes the rate
 and bit depth into every frame.
 
+A stream may also **change format partway through**: each frame reports its own
+`sampleRate`, `bitsPerSample` and channel count, so a consumer can follow a
+switch rather than fail at it. (Whole-buffer `decode` still rejects such a file:
+it returns one stream description and cannot represent a change.)
+
 ### Conformance & robustness
 
 Validated against the **official FLAC decoder testbench**

@@ -82,4 +82,4 @@ export function verify(data: Uint8Array): boolean | null {
 export const StreamDecoder = native.FlacStreamDecoder
 
 /** Version of the `@kryxjs/codecs-flac` package. */
-export const VERSION = '0.5.0'
+export const VERSION = '0.6.0'

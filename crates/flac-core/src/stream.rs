@@ -135,21 +135,23 @@ impl StreamDecoder {
             return Ok(None);
         }
 
+        // A stream may change rate, channel count or bit depth between frames,
+        // so each frame is decoded on its own terms and reports its own format.
         let mut r = BitReader::new(&self.buf[self.pos..]);
-        match decode_frame_strict(&mut r, &info) {
-            Ok((_bs, frame_rate, channels)) => {
+        match decode_frame_strict(&mut r, &info, false) {
+            Ok(f) => {
                 let consumed = r.byte_pos();
                 self.pos += consumed;
                 self.compact();
-                let sample_rate = if frame_rate != 0 {
-                    frame_rate
+                let sample_rate = if f.sample_rate != 0 {
+                    f.sample_rate
                 } else {
                     info.sample_rate
                 };
                 Ok(Some(Frame {
-                    channels,
+                    channels: f.channels,
                     sample_rate,
-                    bits_per_sample: info.bits_per_sample,
+                    bits_per_sample: f.bits_per_sample as u8,
                 }))
             }
             // Ran out of bytes mid-frame, or the tail isn't a frame: wait for
@@ -311,6 +313,45 @@ mod tests {
         let audio = crate::decode(&bytes).unwrap();
         assert_eq!(audio.channels, pcm);
         assert_eq!(audio.verify_md5(), Some(true));
+    }
+
+    /// A stream may change rate, channels or bit depth between frames; each
+    /// frame must decode on its own terms and report its own format.
+    #[test]
+    fn format_can_change_mid_stream() {
+        // Two self-describing encodes of different shapes, spliced together.
+        let mono: Vec<Vec<i32>> = vec![(0..4096).map(|i| ((i * 11) % 900) - 450).collect()];
+        let stereo = signal(4096);
+
+        let mut a_opts = EncodeOptions::new(44_100, 16);
+        a_opts.self_describing_frames = true;
+        let mut b_opts = EncodeOptions::new(22_050, 16);
+        b_opts.self_describing_frames = true;
+
+        let a = encode(&mono, &a_opts).unwrap();
+        let b = encode(&stereo, &b_opts).unwrap();
+        let b_start = find_frame_sync(&b).expect("frame sync");
+
+        let mut spliced = a.clone();
+        spliced.extend_from_slice(&b[b_start..]);
+
+        let mut dec = StreamDecoder::new();
+        dec.feed(&spliced);
+        dec.finish();
+
+        let mut shapes: Vec<(u32, usize)> = Vec::new();
+        while let Some(f) = dec.next_frame().unwrap() {
+            let shape = (f.sample_rate, f.channels.len());
+            if shapes.last() != Some(&shape) {
+                shapes.push(shape);
+            }
+        }
+        assert_eq!(
+            shapes,
+            vec![(44_100, 1), (22_050, 2)],
+            "the decoder should follow the format change"
+        );
+        assert_eq!(dec.buffered(), 0, "the whole stream should be consumed");
     }
 
     #[test]

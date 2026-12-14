@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.6.0] — 2026-12-14
+
+Mid-stream format changes (M6 complete, apart from WASM).
+
+### Added
+- **A stream may now change sample rate, channel count or bit depth between
+  frames.** `StreamDecoder` decodes each frame on its own terms and reports the
+  format that frame declared (`Frame.sample_rate`, `Frame.bits_per_sample`,
+  `Frame.channels.len()`), so a consumer can follow the change. The SDK's
+  `StreamFrame` already carries those fields, so JS gets this for free.
+- `tests/conformance.rs` now streams the corpus's `uncommon/` directory and
+  requires every file to be consumed completely without error.
+
+### Fixed
+- A frame's bit depth was reported from STREAMINFO instead of from the frame,
+  so a stream that changed depth was described wrongly (the audio itself was
+  decoded at the right depth).
+- Whole-buffer `decode` still rejects frames that disagree with STREAMINFO — it
+  returns one `StreamInfo` and cannot represent a change — but that check no
+  longer applies to streaming, which can.
+
+### Corpus status
+All four mid-stream-change files (`01 changing samplerate`, `02 increasing
+channels`, `03 decreasing channels`, `04 changing bitdepth`) now decode to the
+last byte, reporting 1→2→6 channels, 16→8→24 bits and four sample rates
+respectively. These files carry no MD5 and reference decoders disagree on them
+(FFmpeg stops at the first bit-depth change), so the contract here is complete
+consumption with correct per-frame formats, not bit-exactness.
+
 ## [0.5.0] — 2026-12-14
 
 Streaming (M6): decode incrementally, and play streams that have no file header.

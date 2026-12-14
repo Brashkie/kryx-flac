@@ -190,15 +190,30 @@ pub fn decode_range(data: &[u8], start: u64, count: u64) -> Result<FlacAudio> {
 
 /// Decode a single frame at the reader's current position, verifying CRCs.
 /// Returns `Ok(None)` when a frame can't be started (bad sync / EOF / padding).
-/// Decode one frame, propagating every error. Returns the block size, the
-/// frame's declared sample rate (0 = defer to STREAMINFO) and the planar audio.
+/// One frame as the decoder read it, with the format the frame itself declared
+/// — which a stream is allowed to change from frame to frame.
+pub(crate) struct DecodedFrame {
+    pub block_size: u32,
+    /// Rate from the frame header; 0 means it defers to STREAMINFO.
+    pub sample_rate: u32,
+    /// Bit depth this frame was decoded at.
+    pub bits_per_sample: u32,
+    pub channels: Vec<Vec<i32>>,
+}
+
+/// Decode one frame, propagating every error.
+///
+/// `strict_channels` rejects a frame whose channel count disagrees with
+/// STREAMINFO. Whole-buffer decoding needs that (mismatched frames would leave
+/// ragged channels); streaming does not, because each frame stands alone.
 ///
 /// The streaming decoder needs `UnexpectedEof` to mean "feed me more bytes",
 /// so unlike [`decode_one_frame`] this never swallows errors.
 pub(crate) fn decode_frame_strict(
     r: &mut BitReader,
     info: &StreamInfo,
-) -> Result<(u32, u32, Vec<Vec<i32>>)> {
+    strict_channels: bool,
+) -> Result<DecodedFrame> {
     r.align_to_byte();
     let frame_start = r.byte_pos();
     let header = read_frame_header(r, info)?;
@@ -217,7 +232,7 @@ pub(crate) fn decode_frame_strict(
         ChannelAssignment::Independent(nch) => nch,
         _ => 2,
     };
-    if frame_channels_count != info.channels {
+    if strict_channels && frame_channels_count != info.channels {
         return Err(FlacError::Reserved("frame channel count != STREAMINFO"));
     }
 
@@ -271,7 +286,12 @@ pub(crate) fn decode_frame_strict(
         return Err(FlacError::CrcMismatch("frame"));
     }
 
-    Ok((header.block_size, header.sample_rate, frame_channels))
+    Ok(DecodedFrame {
+        block_size: header.block_size,
+        sample_rate: header.sample_rate,
+        bits_per_sample: header.bits_per_sample,
+        channels: frame_channels,
+    })
 }
 
 /// Decode one frame for whole-buffer decoding: a bad sync or a short read means
@@ -282,8 +302,8 @@ fn decode_one_frame(r: &mut BitReader, info: &StreamInfo) -> Result<Option<(u32,
         return Ok(None);
     }
     let save = r.bit_pos();
-    match decode_frame_strict(r, info) {
-        Ok((bs, _sr, channels)) => Ok(Some((bs, channels))),
+    match decode_frame_strict(r, info, true) {
+        Ok(f) => Ok(Some((f.block_size, f.channels))),
         Err(FlacError::BadSync) | Err(FlacError::UnexpectedEof) => {
             r.seek_bit(save);
             Ok(None)
