@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.3.3] — 2026-12-13
+
+Robustness (M6 start) and a measured-then-rejected SIMD experiment (M5 phase 3).
+No API or format change; output stays bit-identical and FFmpeg-conformant.
+
+### Added
+- `tests/robustness.rs`: fuzz-style coverage — the decoder is proven never to
+  panic on random, truncated or bit-flipped input (only `Err`), and random valid
+  PCM (8/12/16/20/24-bit, mono/stereo) round-trips losslessly.
+
+### Changed
+- `choose_fixed` evaluates the FIXED orders with successive in-place differences
+  instead of recomputing each polynomial (fewer ops, one allocation).
+
+### Notes
+- A runtime-dispatched AVX2 LPC-residual kernel was built, measured and
+  **removed**: at FLAC's predictor orders the per-sample dot product is too short
+  for SIMD to win, so it was slower than scalar. `#![forbid(unsafe_code)]` kept.
+  On a music-like signal the encoder is still smaller than libFLAC `-8`
+  (45.5% vs 46.4%). See `PERF.md`.
+
 ## [0.3.2] — 2026-12-12
 
 Performance (M5, phase 2): profiled, then optimized the encoder's hot path.

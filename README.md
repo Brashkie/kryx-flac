@@ -116,6 +116,12 @@ For the AVX ceiling on your own machine, build with native codegen:
 RUSTFLAGS="-C target-cpu=native" npm run build
 ```
 
+### Robustness
+
+The decoder is fuzz-tested (`tests/robustness.rs`): it never panics on random,
+truncated or bit-flipped input — it only returns an error — and random valid PCM
+(8–24-bit, mono/stereo) round-trips losslessly.
+
 ## Roadmap
 
 - **M1** — decoder core. _done_

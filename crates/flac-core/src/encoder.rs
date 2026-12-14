@@ -540,7 +540,7 @@ fn lpc_residual(x: &[i32], qcoeff: &[i32], shift: i32, order: usize) -> Vec<i64>
     let mut r = Vec::with_capacity(n - order);
     for i in order..n {
         let mut pred: i64 = 0;
-        for (j, &c) in qcoeff.iter().enumerate() {
+        for (j, &c) in qcoeff[..order].iter().enumerate() {
             pred += c as i64 * x[i - 1 - j] as i64;
         }
         let shifted = if shift >= 0 {
@@ -572,23 +572,31 @@ fn fixed_residual(x: &[i32], order: usize) -> Vec<i64> {
 }
 
 /// Pick the FIXED order (0..=4) with the smallest sum of |residual|.
+///
+/// The order-k FIXED residual is the k-th backward difference of the signal, so
+/// the orders are evaluated with successive in-place differences (O(5·n)) and a
+/// single abs-sum per level, instead of recomputing each polynomial separately.
 fn choose_fixed(x: &[i32]) -> (usize, Vec<i64>) {
-    let max_order = FIXED_MAX_ORDER.min(x.len().saturating_sub(1));
-    let mut best = (0usize, fixed_residual(x, 0));
-    let mut best_sum = abs_sum(&best.1);
+    let n = x.len();
+    let max_order = FIXED_MAX_ORDER.min(n.saturating_sub(1));
+
+    let mut diff: Vec<i64> = x.iter().map(|&v| v as i64).collect();
+    let mut best_order = 0usize;
+    let mut best_sum: u128 = diff.iter().map(|&v| v.unsigned_abs() as u128).sum();
     for order in 1..=max_order {
-        let r = fixed_residual(x, order);
-        let s = abs_sum(&r);
+        for i in (order..n).rev() {
+            diff[i] -= diff[i - 1];
+        }
+        let s: u128 = diff[order..]
+            .iter()
+            .map(|&v| v.unsigned_abs() as u128)
+            .sum();
         if s < best_sum {
             best_sum = s;
-            best = (order, r);
+            best_order = order;
         }
     }
-    best
-}
-
-fn abs_sum(r: &[i64]) -> u128 {
-    r.iter().map(|&v| v.unsigned_abs() as u128).sum()
+    (best_order, fixed_residual(x, best_order))
 }
 
 fn estimate_fixed_bits(_x: &[i32], order: usize, residual: &[i64], bps: u32) -> u64 {

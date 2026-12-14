@@ -35,8 +35,19 @@ dependency-free. See `PERF.md` for the numbers and the decisions.
   within ~15% on autocorrelation; the AVX-only LPC-residual win (~2.8×) was not
   shipped because the npm prebuilds target a generic baseline (a local
   `target-cpu=native` build unlocks it).
-- **Phase 3** (later): runtime CPU dispatch to bring the AVX residual path into
-  the prebuilds, measured against real music — the way to close the last gap.
+- **Phase 3** (0.3.3): `choose_fixed` via successive differences. Runtime AVX2
+  dispatch for the LPC residual was built and measured on a music-like signal,
+  then **removed** — the per-sample dot product is too short at FLAC's orders for
+  SIMD to beat scalar. The real SIMD path (vectorize across output samples) is
+  left for when it can be measured against real music.
+
+## M6 — Robustness, streaming, WASM (in progress)
+- **Done** (0.3.3): fuzz/robustness tests — decoder never panics on random /
+  truncated / bit-flipped input; random-PCM round-trip is lossless across
+  8–24-bit, mono/stereo.
+- **Remaining**: incremental/streaming decode (decode frame-by-frame without
+  buffering the whole file), a WASM target + npm entry point, and running the
+  official FLAC test-vector corpus as conformance fixtures.
 
 ## M6 — Streaming + full conformance
 Incremental/streaming decode (frame-by-frame, no full-file buffer), 24/32-bit

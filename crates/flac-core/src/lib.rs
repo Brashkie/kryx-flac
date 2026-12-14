@@ -25,7 +25,7 @@
 //! ([`read_metadata`]), and sample-range decoding with seeking
 //! ([`decode_range`]).
 //!
-//! Deferred: encoder, incremental/streaming decode (later milestones).
+//! Deferred: incremental/streaming decode (later milestone).
 
 #![forbid(unsafe_code)]
 
