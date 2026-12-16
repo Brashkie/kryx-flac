@@ -1,5 +1,55 @@
 # Changelog
 
+## [0.7.0] — 2026-12-15
+
+The write side now reaches as far as the read side. Until this release the
+decoder could parse SEEKTABLE and PICTURE blocks that the encoder could not
+produce, so our own files were unseekable and a decode/re-encode cycle silently
+dropped the cover art. Both gaps are closed, and there is now a streaming
+encoder to match `StreamDecoder`.
+
+### Added
+- **SEEKTABLE writing.** `EncodeOptions.seek_interval_seconds` / SDK
+  `seekIntervalSeconds` places a seek point roughly every N seconds (default:
+  one per second; `None`/`0` writes no table). Points snap to frame boundaries,
+  and each costs 18 bytes — 5.4 kB for a five-minute track, which buys seeking
+  that does not scan from the start of the file.
+- **PICTURE writing.** `EncodeOptions.pictures` / SDK `pictures` embeds cover
+  art, so images now survive a decode and re-encode. Verified byte for byte,
+  and ffmpeg reads the result as a proper attached picture stream.
+- **`StreamEncoder`** (SDK `StreamEncoder`, napi `FlacStreamEncoder`): the
+  counterpart to `StreamDecoder`. `feed` takes audio as it arrives and returns
+  complete frames; `finish` flushes the last partial block. A live source has no
+  total length or MD5 for the header, so both go out as zero — which the format
+  defines as "unknown". When the sink can seek, `stream_info()` returns the
+  corrected 34-byte STREAMINFO body to write back at `STREAM_INFO_OFFSET`, after
+  which the file verifies and declares its length. No SEEKTABLE is written: its
+  offsets point at frames that do not exist when the header goes out.
+- **`FlacMetadata.audio_offset`** / SDK `audioOffset` — the byte offset where
+  the frames begin. Seek point offsets are relative to it, so without this a JS
+  caller could read `seekPoints` but not use them.
+- `Default` for `EncodeOptions` (44.1 kHz, 16-bit), so `..Default::default()`
+  works.
+
+### Changed
+- Metadata blocks are emitted through one writer that sets the "last block" flag
+  on whichever block ends up last. It used to be decided at each call site,
+  which is how adding a block would have truncated the chain.
+- `PERF.md` is gone; its measurements and the decisions behind them live in
+  these changelog entries and in the README.
+
+### Verified
+- Ten new Rust tests covering seek-point placement (every offset must land on a
+  frame sync), range decoding served by the table, picture round-trips, multiple
+  pictures with a valid block chain, and the streaming encoder across chunk
+  sizes of 1, 7, 1000, 4095, 4097 and 13 000 samples.
+- Seven new integration tests over the real addon, including the patched
+  STREAMINFO becoming verifiable.
+- The official IETF corpus still passes: 64/64 decode and MD5-verify, 64/64
+  re-encode losslessly, faulty files rejected without panics.
+- ffmpeg decodes the new output to the exact expected byte count and extracts
+  the embedded cover.
+
 ## [0.6.0] — 2026-12-14
 
 Mid-stream format changes (M6 complete, apart from WASM).
@@ -107,7 +157,7 @@ No API or format change; output stays bit-identical and FFmpeg-conformant.
   **removed**: at FLAC's predictor orders the per-sample dot product is too short
   for SIMD to win, so it was slower than scalar. `#![forbid(unsafe_code)]` kept.
   On a music-like signal the encoder is still smaller than libFLAC `-8`
-  (45.5% vs 46.4%). See `PERF.md`.
+  (45.5% vs 46.4%).
 
 ## [0.3.2] — 2026-12-12
 
@@ -123,7 +173,7 @@ the compression ratio is within ≤0.6 pp (still better than libFLAC `-8`).
   inner product vectorize (~3.9× on the kernel), in safe portable Rust.
 
 ### Notes
-- Added `PERF.md`: method, measurements, and the cross-language (C + AVX-512)
+- Recorded the method, measurements and the cross-language (C + AVX-512)
   ceiling analysis behind what shipped and what was dropped. A local
   `RUSTFLAGS="-C target-cpu=native"` build unlocks the AVX ceiling; it is not the
   default because such a binary only runs on CPUs with those features.

@@ -91,6 +91,9 @@ pub struct FlacMetadata {
     /// Lowercase hex MD5 of the unencoded audio from STREAMINFO; empty when the
     /// encoder recorded none.
     pub md5: String,
+    /// Byte offset where the audio frames begin. Seek point offsets are
+    /// relative to this, so a caller doing its own seeking needs both.
+    pub audio_offset: f64,
 }
 
 fn map_tags(tags: Vec<(String, String)>) -> Vec<FlacTag> {
@@ -162,12 +165,17 @@ pub fn read_metadata(input: Buffer) -> napi::Result<FlacMetadata> {
         bits_per_sample: m.stream_info.bits_per_sample as u32,
         total_samples: m.stream_info.total_samples as f64,
         vendor: m.vendor,
+        audio_offset: m.audio_offset as f64,
         tags: map_tags(m.tags),
         pictures: map_pictures(m.pictures),
         md5: if m.stream_info.md5 == [0u8; 16] {
             String::new()
         } else {
-            m.stream_info.md5.iter().map(|b| format!("{b:02x}")).collect()
+            m.stream_info
+                .md5
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
         },
         seek_points: m
             .seek_points
@@ -195,24 +203,121 @@ pub struct EncodeOptions {
     /// Write the sample rate and bit depth into every frame header, so a
     /// decoder joining mid-stream can play it without the file header.
     pub self_describing_frames: Option<bool>,
+    /// Cover art and other images to embed as PICTURE blocks.
+    pub pictures: Option<Vec<FlacPicture>>,
+    /// Roughly how often to place a seek point, in seconds. Omitted means one
+    /// per second; `0` writes no SEEKTABLE. Points snap to frame boundaries.
+    pub seek_interval_seconds: Option<f64>,
 }
 
-/// Encode interleaved PCM (`ch0[0], ch1[0], …`) to a complete FLAC file.
-#[napi]
-pub fn encode(samples: Int32Array, channels: u32, opts: EncodeOptions) -> napi::Result<Buffer> {
+/// Translate the JS-facing options into the core ones.
+fn core_options(opts: &EncodeOptions) -> kryx_flac::EncodeOptions {
     let mut core = kryx_flac::EncodeOptions::new(opts.sample_rate, opts.bits_per_sample as u8);
     if let Some(bs) = opts.block_size {
         if bs > 0 {
             core.block_size = bs;
         }
     }
-    if let Some(tags) = opts.tags {
-        core.tags = tags.into_iter().map(|t| (t.key, t.value)).collect();
+    if let Some(tags) = &opts.tags {
+        core.tags = tags
+            .iter()
+            .map(|t| (t.key.clone(), t.value.clone()))
+            .collect();
     }
     core.self_describing_frames = opts.self_describing_frames.unwrap_or(false);
+    if let Some(pics) = &opts.pictures {
+        core.pictures = pics
+            .iter()
+            .map(|p| kryx_flac::Picture {
+                picture_type: p.picture_type,
+                mime: p.mime.clone(),
+                description: p.description.clone(),
+                width: p.width,
+                height: p.height,
+                depth: p.depth,
+                colors: p.colors,
+                data: p.data.to_vec(),
+            })
+            .collect();
+    }
+    if let Some(secs) = opts.seek_interval_seconds {
+        core.seek_interval_seconds = if secs > 0.0 { Some(secs as f32) } else { None };
+    }
+    core
+}
+
+/// Encode interleaved PCM (`ch0[0], ch1[0], …`) to a complete FLAC file.
+#[napi]
+pub fn encode(samples: Int32Array, channels: u32, opts: EncodeOptions) -> napi::Result<Buffer> {
+    let core = core_options(&opts);
     let out = kryx_flac::encode_interleaved(samples.as_ref(), channels as usize, &core)
         .map_err(|e| napi::Error::from_reason(e.to_string()))?;
     Ok(out.into())
+}
+
+/// Byte offset of the STREAMINFO body in a stream from `FlacStreamEncoder`.
+#[napi]
+pub const STREAM_INFO_OFFSET: u32 = kryx_flac::STREAM_INFO_OFFSET as u32;
+
+/// Incremental encoder: the counterpart to `FlacStreamDecoder`.
+///
+/// A live source has no total length or MD5 to put in the header, so both go
+/// out as zero — which FLAC defines as "unknown". When the sink can seek,
+/// `streamInfo()` returns the corrected 34-byte block to write back at
+/// `STREAM_INFO_OFFSET` once the stream ends.
+#[napi(js_name = "FlacStreamEncoder")]
+pub struct FlacStreamEncoder {
+    inner: kryx_flac::StreamEncoder,
+    channels: u32,
+}
+
+#[napi]
+impl FlacStreamEncoder {
+    #[napi(constructor)]
+    pub fn new(channels: u32, opts: EncodeOptions) -> napi::Result<Self> {
+        let inner = kryx_flac::StreamEncoder::new(channels as usize, core_options(&opts))
+            .map_err(|e| napi::Error::from_reason(e.to_string()))?;
+        Ok(Self { inner, channels })
+    }
+
+    /// Accept interleaved samples and return the bytes that are now complete:
+    /// the header on the first call, then one chunk per full block. Returns an
+    /// empty buffer when the input did not complete a block.
+    #[napi]
+    pub fn feed(&mut self, samples: Int32Array) -> napi::Result<Buffer> {
+        self.inner
+            .feed_interleaved(samples.as_ref())
+            .map(Into::into)
+            .map_err(|e| napi::Error::from_reason(e.to_string()))
+    }
+
+    /// Flush the last partial block and close the stream.
+    #[napi]
+    pub fn finish(&mut self) -> napi::Result<Buffer> {
+        self.inner
+            .finish()
+            .map(Into::into)
+            .map_err(|e| napi::Error::from_reason(e.to_string()))
+    }
+
+    /// The corrected 34-byte STREAMINFO body, with the real sample count and
+    /// MD5. Write it over the bytes at `STREAM_INFO_OFFSET` after `finish()`.
+    #[napi(js_name = "streamInfo")]
+    pub fn stream_info(&self) -> Buffer {
+        self.inner.stream_info().into()
+    }
+
+    /// Interchannel samples accepted so far.
+    #[napi(getter)]
+    pub fn total_samples(&self) -> f64 {
+        self.inner.total_samples() as f64
+    }
+
+    /// Channel count this encoder was built for.
+    #[napi(getter)]
+    pub fn channels(&self) -> u32 {
+        self.channels
+    }
 }
 
 /// Decode and check the audio against the MD5 stored in STREAMINFO — the same
@@ -254,7 +359,9 @@ impl FlacStreamDecoder {
     #[napi(constructor)]
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
-        Self { inner: kryx_flac::StreamDecoder::new() }
+        Self {
+            inner: kryx_flac::StreamDecoder::new(),
+        }
     }
 
     /// Add freshly received bytes.

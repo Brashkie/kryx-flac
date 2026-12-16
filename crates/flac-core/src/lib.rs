@@ -47,7 +47,7 @@ pub use encoder::{encode, encode_interleaved, EncodeOptions};
 pub use error::{FlacError, Result};
 pub use frame::ChannelAssignment;
 pub use metadata::{FlacMetadata, Picture, SeekPoint, StreamInfo};
-pub use stream::{Frame, StreamDecoder};
+pub use stream::{Frame, StreamDecoder, StreamEncoder, STREAM_INFO_OFFSET};
 
 /// Version of this crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

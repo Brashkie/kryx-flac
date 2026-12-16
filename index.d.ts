@@ -75,6 +75,16 @@ export interface FlacMetadata {
   pictures: Array<FlacPicture>
   /** Seek points declared in the SEEKTABLE (placeholders removed). */
   seekPoints: Array<FlacSeekPoint>
+  /**
+   * Lowercase hex MD5 of the unencoded audio from STREAMINFO; empty when the
+   * encoder recorded none.
+   */
+  md5: string
+  /**
+   * Byte offset where the audio frames begin. Seek point offsets are
+   * relative to this, so a caller doing its own seeking needs both.
+   */
+  audioOffset: number
 }
 /** Decode a complete FLAC file to interleaved PCM (CRC-verified). */
 export declare function decode(input: Buffer): DecodedFlac
@@ -98,8 +108,91 @@ export interface EncodeOptions {
   blockSize?: number
   /** VORBIS_COMMENT tags to embed. */
   tags?: Array<FlacTag>
+  /**
+   * Write the sample rate and bit depth into every frame header, so a
+   * decoder joining mid-stream can play it without the file header.
+   */
+  selfDescribingFrames?: boolean
+  /** Cover art and other images to embed as PICTURE blocks. */
+  pictures?: Array<FlacPicture>
+  /**
+   * Roughly how often to place a seek point, in seconds. Omitted means one
+   * per second; `0` writes no SEEKTABLE. Points snap to frame boundaries.
+   */
+  seekIntervalSeconds?: number
 }
 /** Encode interleaved PCM (`ch0[0], ch1[0], …`) to a complete FLAC file. */
 export declare function encode(samples: Int32Array, channels: number, opts: EncodeOptions): Buffer
+/** Byte offset of the STREAMINFO body in a stream from `FlacStreamEncoder`. */
+export const STREAM_INFO_OFFSET: number
+/**
+ * Decode and check the audio against the MD5 stored in STREAMINFO — the same
+ * integrity check `flac -t` performs. Returns `null` when the stream records
+ * no MD5. Costs a full decode plus a hash, so it is a separate call.
+ */
+export declare function verify(input: Buffer): boolean | null
+/** One frame produced by [`FlacStreamDecoder`]. */
+export interface StreamFrame {
+  /** Interleaved samples for this frame. */
+  samples: Int32Array
+  /** Number of channels. */
+  channels: number
+  /** Number of interchannel samples in this frame. */
+  frameCount: number
+  /** Sample rate in Hz. */
+  sampleRate: number
+  /** Bits per sample. */
+  bitsPerSample: number
+}
 /** Version of the native `kryx-flac` core crate. */
 export declare function coreVersion(): string
+/**
+ * Incremental encoder: the counterpart to `FlacStreamDecoder`.
+ *
+ * A live source has no total length or MD5 to put in the header, so both go
+ * out as zero — which FLAC defines as "unknown". When the sink can seek,
+ * `streamInfo()` returns the corrected 34-byte block to write back at
+ * `STREAM_INFO_OFFSET` once the stream ends.
+ */
+export declare class FlacStreamEncoder {
+  constructor(channels: number, opts: EncodeOptions)
+  /**
+   * Accept interleaved samples and return the bytes that are now complete:
+   * the header on the first call, then one chunk per full block. Returns an
+   * empty buffer when the input did not complete a block.
+   */
+  feed(samples: Int32Array): Buffer
+  /** Flush the last partial block and close the stream. */
+  finish(): Buffer
+  /**
+   * The corrected 34-byte STREAMINFO body, with the real sample count and
+   * MD5. Write it over the bytes at `STREAM_INFO_OFFSET` after `finish()`.
+   */
+  streamInfo(): Buffer
+  /** Interchannel samples accepted so far. */
+  get totalSamples(): number
+  /** Channel count this encoder was built for. */
+  get channels(): number
+}
+/**
+ * Incremental decoder: push bytes with `feed`, pull frames with `nextFrame`.
+ * Memory stays bounded, so arbitrarily long streams decode without buffering
+ * the whole file. Also handles headerless (mid-broadcast) streams.
+ */
+export declare class FlacStreamDecoder {
+  /** A decoder waiting for input. */
+  constructor()
+  /** Add freshly received bytes. */
+  feed(chunk: Buffer): void
+  /** Declare that no more bytes are coming. */
+  finish(): void
+  /**
+   * The next complete frame, or `null` when more input is needed (or the
+   * stream is drained after `finish()`).
+   */
+  nextFrame(): StreamFrame | null
+  /** Whether the stream had no `fLaC` header and was read from frames alone. */
+  get headerless(): boolean
+  /** Bytes buffered but not yet decoded. */
+  get buffered(): number
+}

@@ -106,9 +106,12 @@ Measured with `cargo bench` on a 1 s 44.1 kHz stereo signal. Encode went from
 ~215 ms to **~7 ms (~31×)** across 0.3.0→0.3.2 — partitioned-Rice sum tree +
 analytic parameter, LPC order estimation from the Levinson error curve, and an
 auto-vectorized autocorrelation — all in safe, portable Rust with the output
-unchanged. Decode uses a chunked bit reader (~1.15 ms). See [PERF.md](./PERF.md)
-for the method, the numbers, and the cross-language (C + AVX-512) ceiling
-analysis behind what shipped and what was dropped.
+unchanged. Decode uses a chunked bit reader (~1.15 ms).
+
+What was measured and dropped is in the changelog entries: a runtime-dispatched
+AVX2 LPC-residual kernel came out *slower* than scalar at FLAC's orders of 8-12,
+and a portable multi-accumulator variant gained nothing on SSE2. Absolute times
+are from one machine — run `cargo bench` for your own.
 
 For the AVX ceiling on your own machine, build with native codegen:
 
@@ -142,6 +145,54 @@ A stream may also **change format partway through**: each frame reports its own
 switch rather than fail at it. (Whole-buffer `decode` still rejects such a file:
 it returns one stream description and cannot represent a change.)
 
+### Writing metadata
+
+The encoder writes everything the decoder reads, so nothing is lost in a round
+trip:
+
+```ts
+import { encode, readMetadata } from '@kryxjs/codecs-flac'
+
+const file = encode(samples, 2, {
+  sampleRate: 48000,
+  bitsPerSample: 16,
+  tags: [{ key: 'ARTIST', value: 'Brashkie' }],
+  pictures: [
+    { pictureType: 3, mime: 'image/jpeg', description: '', width: 600,
+      height: 600, depth: 24, colors: 0, data: coverJpeg },
+  ],
+  seekIntervalSeconds: 1,   // default; 0 writes no SEEKTABLE
+})
+```
+
+A **SEEKTABLE** is written by default, one point per second, each snapped to a
+frame boundary — so seeking in a file we produced does not have to scan from the
+start. Each point costs 18 bytes (5.4 kB for a five-minute track). Seek point
+offsets are relative to `readMetadata(file).audioOffset`.
+
+### Encoding a live stream
+
+`encode` needs the whole signal up front, because STREAMINFO carries the total
+length and the MD5 of the audio. For a live source, `StreamEncoder` writes both
+as zero — FLAC's "unknown" — and emits frames as the audio arrives:
+
+```ts
+import { StreamEncoder, STREAM_INFO_OFFSET } from '@kryxjs/codecs-flac'
+
+const enc = new StreamEncoder(2, { sampleRate: 48000, bitsPerSample: 16 })
+const parts = []
+for await (const block of pcmSource) parts.push(enc.feed(block))
+parts.push(enc.finish())
+
+const file = Buffer.concat(parts)
+enc.streamInfo().copy(file, STREAM_INFO_OFFSET)  // if the sink can seek
+```
+
+That last line is optional. Without it the file plays fine but declares no
+length and cannot be verified; with it, `verify(file)` returns `true` and the
+duration is known. No SEEKTABLE is written in this mode — its offsets point at
+frames that do not exist yet when the header goes out.
+
 ### Conformance & robustness
 
 Validated against the **official FLAC decoder testbench**
@@ -154,8 +205,9 @@ through our encoder. Every malformed file is rejected or flagged; none crash.
 ./scripts/conformance.sh   # fetches the corpus (~440 MB, CC0) and runs it
 ```
 
-Known gaps: headerless (multicast) streams with no `fLaC` marker, and streams
-that change sample rate, channel count or bit depth mid-stream.
+Both of what used to be listed here as gaps are closed: headerless (multicast)
+streams with no `fLaC` marker decode since 0.5.0, and streams that change sample
+rate, channel count or bit depth mid-stream since 0.6.0.
 
 The decoder is also fuzz-tested (`tests/robustness.rs`): it never panics on
 random, truncated or bit-flipped input — it only returns an error — and random

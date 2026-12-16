@@ -26,7 +26,7 @@ Levinson-Durbin + libFLAC-style quantization (order ≤ 12).
 
 ## M5 — Performance (in progress)
 Measure first, then optimize; keep only what wins; stay portable and
-dependency-free. See `PERF.md` for the numbers and the decisions.
+dependency-free. The numbers and the decisions are in the changelog.
 - **Phase 1** (0.3.1): Criterion harness; partitioned-Rice sum tree + analytic
   parameter (~11× encode); chunked bit reader.
 - **Phase 2** (0.3.2): LPC order estimation from the Levinson error curve
@@ -58,6 +58,9 @@ dependency-free. See `PERF.md` for the numbers and the decisions.
 - **Done** (0.6.0): mid-stream format changes — `StreamDecoder` follows a switch
   of sample rate, channel count or bit depth and reports each frame's own
   format. All four corpus files for this now decode to the last byte.
+- **Done** (0.7.0): the write side caught up with the read side — SEEKTABLE and
+  PICTURE writing, a `StreamEncoder` to match `StreamDecoder`, and
+  `audio_offset` exposed so seek points are usable from JS.
 - **Remaining**: a WASM target + npm entry point.
 
 ## M6 — Streaming + full conformance

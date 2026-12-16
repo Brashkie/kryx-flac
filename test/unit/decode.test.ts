@@ -7,11 +7,13 @@ const decodeMock = vi.hoisted(() => vi.fn())
 vi.mock('../../index.js', () => ({
   decode: decodeMock,
   coreVersion: () => '0.1.0',
-  // The SDK re-exports the native class at module load, so the mock must have it.
+  // The SDK re-exports these at module load, so the mock must have them.
   FlacStreamDecoder: class {},
+  FlacStreamEncoder: class {},
+  STREAM_INFO_OFFSET: 8,
 }))
 
-import { VERSION, decode } from '../../src/index.js'
+import { STREAM_INFO_OFFSET, VERSION, decode } from '../../src/index.js'
 
 const fakeResult = {
   sampleRate: 8000,
@@ -56,6 +58,12 @@ describe('decode (unit)', () => {
   })
 
   it('exposes the package VERSION', () => {
-    expect(VERSION).toBe('0.6.0')
+    expect(VERSION).toBe('0.7.0')
+  })
+})
+
+describe('re-exported constants', () => {
+  it('passes STREAM_INFO_OFFSET through from the addon', () => {
+    expect(STREAM_INFO_OFFSET).toBe(8)
   })
 })

@@ -310,10 +310,14 @@ if (!nativeBinding) {
   throw new Error(`Failed to load native binding`)
 }
 
-const { decode, decodeRange, readMetadata, encode, coreVersion } = nativeBinding
+const { decode, decodeRange, readMetadata, encode, STREAM_INFO_OFFSET, FlacStreamEncoder, verify, FlacStreamDecoder, coreVersion } = nativeBinding
 
 module.exports.decode = decode
 module.exports.decodeRange = decodeRange
 module.exports.readMetadata = readMetadata
 module.exports.encode = encode
+module.exports.STREAM_INFO_OFFSET = STREAM_INFO_OFFSET
+module.exports.FlacStreamEncoder = FlacStreamEncoder
+module.exports.verify = verify
+module.exports.FlacStreamDecoder = FlacStreamDecoder
 module.exports.coreVersion = coreVersion

@@ -22,6 +22,7 @@ const K: [u32; 64] = [
 ];
 
 /// Streaming MD5 hasher.
+#[derive(Clone, Debug)]
 pub struct Md5 {
     state: [u32; 4],
     buf: [u8; 64],

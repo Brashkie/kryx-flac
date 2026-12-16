@@ -72,6 +72,11 @@ export interface FlacMetadata {
   seekPoints: FlacSeekPoint[]
   /** Lowercase hex MD5 of the unencoded audio from STREAMINFO ('' if absent). */
   md5: string
+  /**
+   * Byte offset where the audio frames begin. Seek point offsets are relative
+   * to this, so seeking by hand needs both.
+   */
+  audioOffset: number
 }
 
 /** Options for {@link NativeBindings.encode}. */
@@ -89,6 +94,13 @@ export interface EncodeOptions {
    * joining mid-stream can play it without the file header. Off by default.
    */
   selfDescribingFrames?: boolean
+  /** Cover art and other images to embed as PICTURE blocks. */
+  pictures?: FlacPicture[]
+  /**
+   * Roughly how often to place a seek point, in seconds. Omitted means one per
+   * second; `0` writes no SEEKTABLE. Points snap to frame boundaries.
+   */
+  seekIntervalSeconds?: number
 }
 
 /** One frame from {@link StreamDecoder}. */
@@ -124,6 +136,25 @@ export interface StreamDecoderInstance {
   readonly buffered: number
 }
 
+/** Incremental encoder; see {@link StreamEncoder}. */
+export interface StreamEncoderCtor {
+  new (channels: number, opts: EncodeOptions): StreamEncoderInstance
+}
+
+/** Instance side of the incremental encoder. */
+export interface StreamEncoderInstance {
+  /** Accept interleaved samples; returns whatever bytes are now complete. */
+  feed(samples: Int32Array): Buffer
+  /** Flush the last partial block and close the stream. */
+  finish(): Buffer
+  /** Corrected 34-byte STREAMINFO body, for a sink that can seek back. */
+  streamInfo(): Buffer
+  /** Interchannel samples accepted so far. */
+  readonly totalSamples: number
+  /** Channel count this encoder was built for. */
+  readonly channels: number
+}
+
 /** The native addon surface. */
 export interface NativeBindings {
   decode(input: Buffer): DecodedFlac
@@ -133,6 +164,8 @@ export interface NativeBindings {
   verify(input: Buffer): boolean | null
   coreVersion(): string
   FlacStreamDecoder: StreamDecoderCtor
+  FlacStreamEncoder: StreamEncoderCtor
+  STREAM_INFO_OFFSET: number
 }
 
 export const native = addon as unknown as NativeBindings

@@ -365,3 +365,171 @@ mod tests {
         assert!(dec.stream_info().is_some());
     }
 }
+
+/// Byte offset of the STREAMINFO body inside a stream produced by
+/// [`StreamEncoder`]: four bytes of `fLaC` marker plus a four-byte block header.
+pub const STREAM_INFO_OFFSET: usize = 8;
+
+/// Incremental encoder: the counterpart to [`StreamDecoder`].
+///
+/// [`encode`](crate::encode) needs every sample up front, because STREAMINFO
+/// carries the total length and the MD5 of the whole signal. A live source does
+/// not have that, so this writes a header with both fields zeroed — which the
+/// format defines as "unknown" — and emits complete frames as the audio arrives.
+///
+/// If the sink can seek, [`stream_info`](Self::stream_info) returns the
+/// corrected 34-byte STREAMINFO body once the stream ends; writing it back at
+/// [`STREAM_INFO_OFFSET`] turns the file into one a decoder can verify and
+/// whose length it knows.
+///
+/// No SEEKTABLE is written: its byte offsets point into frames that do not
+/// exist yet when the header goes out. Use [`encode`](crate::encode) when the
+/// whole signal is in hand and seek points matter.
+#[derive(Debug)]
+pub struct StreamEncoder {
+    opts: crate::EncodeOptions,
+    nch: usize,
+    /// Samples accepted but not yet long enough to fill a block.
+    pending: Vec<Vec<i32>>,
+    frame_number: u64,
+    header_sent: bool,
+    total: u64,
+    /// Shortest block actually emitted; only the final frame can be short.
+    min_block: u32,
+    md5: crate::md5::Md5,
+}
+
+impl StreamEncoder {
+    /// A new encoder for `channels` channels. Fails on the same grounds as
+    /// [`encode`](crate::encode): channel count outside 1..=8, or a bit depth
+    /// outside 4..=32.
+    pub fn new(channels: usize, opts: crate::EncodeOptions) -> Result<Self> {
+        if channels == 0 || channels > 8 {
+            return Err(FlacError::Reserved("channel count"));
+        }
+        if !(4..=32).contains(&opts.bits_per_sample) {
+            return Err(FlacError::Reserved("bits per sample"));
+        }
+        let block = opts.block_size.max(16);
+        Ok(Self {
+            opts,
+            nch: channels,
+            pending: (0..channels).map(|_| Vec::new()).collect(),
+            frame_number: 0,
+            header_sent: false,
+            total: 0,
+            min_block: block,
+            md5: crate::md5::Md5::new(),
+        })
+    }
+
+    /// Samples per block.
+    pub fn block_size(&self) -> u32 {
+        self.opts.block_size.max(16)
+    }
+
+    /// Samples accepted so far.
+    pub fn total_samples(&self) -> u64 {
+        self.total
+    }
+
+    /// Accept planar audio and return whatever bytes are now complete: the
+    /// header on the first call, then one chunk per full block. Returns an
+    /// empty vector when the input did not complete a block.
+    pub fn feed(&mut self, channels: &[Vec<i32>]) -> Result<Vec<u8>> {
+        if channels.len() != self.nch {
+            return Err(FlacError::Reserved("channel count"));
+        }
+        let n = channels[0].len();
+        if channels.iter().any(|c| c.len() != n) {
+            return Err(FlacError::Reserved("ragged channels"));
+        }
+
+        crate::encoder::md5_feed(&mut self.md5, channels, self.opts.bits_per_sample);
+        self.total += n as u64;
+        for (dst, src) in self.pending.iter_mut().zip(channels) {
+            dst.extend_from_slice(src);
+        }
+
+        let mut out = self.header_if_needed();
+        let bs = self.block_size() as usize;
+        while self.pending[0].len() >= bs {
+            out.extend_from_slice(&self.emit(bs));
+            for ch in &mut self.pending {
+                ch.drain(0..bs);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Accept interleaved audio (`ch0[0], ch1[0], …`).
+    pub fn feed_interleaved(&mut self, samples: &[i32]) -> Result<Vec<u8>> {
+        if samples.len() % self.nch != 0 {
+            return Err(FlacError::Reserved("interleaved length"));
+        }
+        let n = samples.len() / self.nch;
+        let mut planar: Vec<Vec<i32>> = (0..self.nch).map(|_| Vec::with_capacity(n)).collect();
+        for (i, &s) in samples.iter().enumerate() {
+            planar[i % self.nch].push(s);
+        }
+        self.feed(&planar)
+    }
+
+    /// Flush the last partial block and close the stream.
+    pub fn finish(&mut self) -> Result<Vec<u8>> {
+        let mut out = self.header_if_needed();
+        let left = self.pending[0].len();
+        if left > 0 {
+            self.min_block = self.min_block.min(left as u32);
+            out.extend_from_slice(&self.emit(left));
+            for ch in &mut self.pending {
+                ch.clear();
+            }
+        }
+        Ok(out)
+    }
+
+    /// The corrected 34-byte STREAMINFO body, with the real sample count and
+    /// MD5 filled in. Write it over the 34 bytes at [`STREAM_INFO_OFFSET`] of a
+    /// stream you can seek back into; call it after [`finish`](Self::finish).
+    pub fn stream_info(&self) -> Vec<u8> {
+        crate::encoder::stream_info_only(
+            &self.opts,
+            self.nch,
+            self.total,
+            self.min_block,
+            self.block_size(),
+            self.md5.clone().finish(),
+        )
+    }
+
+    fn header_if_needed(&mut self) -> Vec<u8> {
+        if self.header_sent {
+            return Vec::new();
+        }
+        self.header_sent = true;
+        // Length and MD5 unknown: both zero, per the format.
+        crate::encoder::header_bytes(
+            &self.opts,
+            self.nch,
+            0,
+            self.block_size(),
+            self.block_size(),
+            [0u8; 16],
+        )
+    }
+
+    fn emit(&mut self, n: usize) -> Vec<u8> {
+        let bytes = crate::encoder::encode_one_frame(
+            &self.pending,
+            0,
+            n,
+            self.opts.bits_per_sample as u32,
+            self.nch,
+            self.frame_number,
+            &self.opts,
+        );
+        self.frame_number += 1;
+        bytes
+    }
+}

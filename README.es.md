@@ -128,6 +128,56 @@ propio `sampleRate`, `bitsPerSample` y número de canales, así el consumidor
 sigue el cambio en vez de fallar. (El `decode` de buffer completo sí lo rechaza:
 devuelve una sola descripción de stream y no puede representar el cambio.)
 
+### Escribir metadatos
+
+El encoder escribe todo lo que el decoder lee, así que un round trip no pierde
+nada:
+
+```ts
+import { encode, readMetadata } from '@kryxjs/codecs-flac'
+
+const file = encode(samples, 2, {
+  sampleRate: 48000,
+  bitsPerSample: 16,
+  tags: [{ key: 'ARTIST', value: 'Brashkie' }],
+  pictures: [
+    { pictureType: 3, mime: 'image/jpeg', description: '', width: 600,
+      height: 600, depth: 24, colors: 0, data: coverJpeg },
+  ],
+  seekIntervalSeconds: 1,   // por defecto; 0 no escribe SEEKTABLE
+})
+```
+
+Por defecto se escribe una **SEEKTABLE** con un punto por segundo, cada uno
+alineado a un borde de frame — así buscar dentro de un archivo nuestro no tiene
+que escanear desde el principio. Cada punto cuesta 18 bytes (5.4 kB en un tema
+de cinco minutos). Los offsets de los puntos son relativos a
+`readMetadata(file).audioOffset`.
+
+### Codificar un stream en vivo
+
+`encode` necesita la señal entera de antemano, porque STREAMINFO lleva la
+duración total y el MD5 del audio. Para una fuente en vivo, `StreamEncoder`
+escribe ambos en cero —el "desconocido" de FLAC— y va emitiendo frames a medida
+que llega el audio:
+
+```ts
+import { StreamEncoder, STREAM_INFO_OFFSET } from '@kryxjs/codecs-flac'
+
+const enc = new StreamEncoder(2, { sampleRate: 48000, bitsPerSample: 16 })
+const parts = []
+for await (const block of pcmSource) parts.push(enc.feed(block))
+parts.push(enc.finish())
+
+const file = Buffer.concat(parts)
+enc.streamInfo().copy(file, STREAM_INFO_OFFSET)  // si el destino permite seek
+```
+
+Esa última línea es opcional. Sin ella el archivo suena bien pero no declara
+duración ni se puede verificar; con ella, `verify(file)` devuelve `true` y la
+duración queda registrada. En este modo no se escribe SEEKTABLE: sus offsets
+apuntan a frames que todavía no existen cuando sale la cabecera.
+
 ### Conformidad y robustez
 
 Validado contra el **testbench oficial de decodificadores FLAC**
@@ -141,8 +191,10 @@ rechazan o se detectan; ninguno revienta.
 ./scripts/conformance.sh   # baja el corpus (~440 MB, CC0) y lo corre
 ```
 
-Limitaciones conocidas: streams sin cabecera (multicast, sin marcador `fLaC`) y
-streams que cambian frecuencia, canales o profundidad a mitad de reproducción.
+Las dos cosas que antes figuraban acá como limitaciones ya están cerradas: los
+streams sin cabecera (multicast, sin marcador `fLaC`) decodifican desde 0.5.0, y
+los que cambian frecuencia, canales o profundidad a mitad de reproducción desde
+0.6.0.
 
 El decoder además está fuzz-testeado (`tests/robustness.rs`): nunca paniquea con
 entrada aleatoria, truncada o con bits volteados — solo devuelve error.
@@ -160,9 +212,13 @@ Medido con `cargo bench` sobre 1 s de estéreo a 44.1 kHz. El encode bajó de
 ~215 ms a **~7 ms (~31×)** entre 0.3.0 y 0.3.2 — árbol de sumas para Rice +
 parámetro analítico, estimación del orden LPC desde la curva de error de
 Levinson, y autocorrelación auto-vectorizada — todo en Rust seguro y portable,
-sin cambiar la salida. El decode usa lector de bits por chunks (~1.15 ms). Ver
-[PERF.md](./PERF.md): método, números y el análisis del techo cross-language
-(C + AVX-512) detrás de qué se quedó y qué se eliminó.
+sin cambiar la salida. El decode usa lector de bits por chunks (~1.15 ms).
+
+Lo que se midió y se descartó está en las entradas del changelog: un kernel AVX2
+con dispatch en runtime para el residuo LPC salió *más lento* que el escalar en
+los órdenes 8-12 que usa FLAC, y una variante portable con varios acumuladores
+no ganó nada en SSE2. Los tiempos absolutos son de una máquina — corré
+`cargo bench` para los tuyos.
 
 Para el techo AVX en tu máquina, compila con codegen nativo:
 

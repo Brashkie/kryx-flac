@@ -9,6 +9,7 @@
 use crate::bitwriter::BitWriter;
 use crate::crc::{crc16, crc8};
 use crate::error::{FlacError, Result};
+use crate::metadata::{Picture, SeekPoint};
 
 /// Encoder settings.
 #[derive(Debug, Clone)]
@@ -26,6 +27,24 @@ pub struct EncodeOptions {
     /// self-describing, so a decoder that joins mid-broadcast (no `fLaC` header)
     /// can still play it. Off by default.
     pub self_describing_frames: bool,
+    /// Cover art and other images to embed as PICTURE blocks.
+    pub pictures: Vec<Picture>,
+    /// Roughly how often to place a seek point, in seconds. `None` writes no
+    /// SEEKTABLE. Points land on frame boundaries, so the real spacing is the
+    /// first frame at or after each target.
+    ///
+    /// Each point costs 18 bytes: at the default of one per second that is
+    /// 5.4 kB for a five-minute track, which buys seeking that does not have to
+    /// scan from the start of the file.
+    pub seek_interval_seconds: Option<f32>,
+}
+
+impl Default for EncodeOptions {
+    /// CD-quality defaults: 44.1 kHz, 16-bit, 4096-sample blocks, one seek
+    /// point per second, no tags or pictures.
+    fn default() -> Self {
+        Self::new(44_100, 16)
+    }
 }
 
 impl EncodeOptions {
@@ -37,7 +56,20 @@ impl EncodeOptions {
             bits_per_sample,
             tags: Vec::new(),
             self_describing_frames: false,
+            pictures: Vec::new(),
+            seek_interval_seconds: Some(1.0),
         }
+    }
+
+    /// Seek-point spacing in samples, or `None` when no SEEKTABLE is wanted.
+    fn seek_step(&self) -> Option<u64> {
+        let secs = self.seek_interval_seconds?;
+        // `is_finite` also rules out NaN, which would otherwise slip past a
+        // plain `<= 0.0` comparison.
+        if !secs.is_finite() || secs <= 0.0 || self.sample_rate == 0 {
+            return None;
+        }
+        Some(((self.sample_rate as f64 * secs as f64) as u64).max(1))
     }
 }
 
@@ -72,24 +104,173 @@ pub fn encode(channels: &[Vec<i32>], opts: &EncodeOptions) -> Result<Vec<u8>> {
     let min_block = if total <= bs { total } else { last.min(bs) } as u32;
     let max_block = bs as u32;
 
-    let mut w = BitWriter::new();
-    w.write(0x664C_6143, 32); // "fLaC"
-    let md5 = audio_md5(channels, opts.bits_per_sample);
-    write_stream_info(&mut w, opts, nch, total as u64, min_block, max_block, md5);
-    if !opts.tags.is_empty() {
-        write_vorbis_comment(&mut w, opts);
-    }
+    // Audio frames first. A seek point stores a byte offset into the frame
+    // area, so the frames have to exist before the table that points at them
+    // can be written.
+    let mut fw = BitWriter::new();
+    let mut seek_points: Vec<SeekPoint> = Vec::new();
+    let step = opts.seek_step();
+    let mut next_seek = 0u64;
 
     let mut frame_number: u64 = 0;
     let mut pos = 0;
     while pos < total {
         let n = bs.min(total - pos);
-        write_frame(&mut w, channels, pos, n, bps, nch, frame_number, opts);
+        if let Some(step) = step {
+            if pos as u64 >= next_seek {
+                seek_points.push(SeekPoint {
+                    sample: pos as u64,
+                    offset: fw.byte_len() as u64,
+                    frame_samples: n as u16,
+                });
+                next_seek = pos as u64 + step;
+            }
+        }
+        write_frame(&mut fw, channels, pos, n, bps, nch, frame_number, opts);
         pos += n;
         frame_number += 1;
     }
+    let frames = fw.finish();
 
-    Ok(w.finish())
+    let md5 = audio_md5(channels, opts.bits_per_sample);
+    let mut w = BitWriter::new();
+    w.write(0x664C_6143, 32); // "fLaC"
+    write_metadata_blocks(
+        &mut w,
+        opts,
+        stream_info_body(opts, nch, total as u64, min_block, max_block, md5),
+        &seek_points,
+    );
+
+    let mut out = w.finish();
+    out.extend_from_slice(&frames);
+    Ok(out)
+}
+
+/// Encode a single frame from `channels[*][pos..pos + n]`. The streaming
+/// encoder emits frames one at a time, so it needs this without the header.
+pub(crate) fn encode_one_frame(
+    channels: &[Vec<i32>],
+    pos: usize,
+    n: usize,
+    bps: u32,
+    nch: usize,
+    frame_number: u64,
+    opts: &EncodeOptions,
+) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    write_frame(&mut w, channels, pos, n, bps, nch, frame_number, opts);
+    w.finish()
+}
+
+/// The `fLaC` marker plus metadata blocks. A stream passes `total = 0` and a
+/// zero MD5, which the format defines as "unknown".
+pub(crate) fn header_bytes(
+    opts: &EncodeOptions,
+    nch: usize,
+    total: u64,
+    min_block: u32,
+    max_block: u32,
+    md5: [u8; 16],
+) -> Vec<u8> {
+    let mut w = BitWriter::new();
+    w.write(0x664C_6143, 32); // "fLaC"
+    write_metadata_blocks(
+        &mut w,
+        opts,
+        stream_info_body(opts, nch, total, min_block, max_block, md5),
+        &[],
+    );
+    w.finish()
+}
+
+/// STREAMINFO body alone, for a caller patching a stream it can seek back into.
+pub(crate) fn stream_info_only(
+    opts: &EncodeOptions,
+    nch: usize,
+    total: u64,
+    min_block: u32,
+    max_block: u32,
+    md5: [u8; 16],
+) -> Vec<u8> {
+    stream_info_body(opts, nch, total, min_block, max_block, md5)
+}
+
+/// Feed a chunk of planar audio into a running MD5, in FLAC's canonical layout.
+pub(crate) fn md5_feed(hasher: &mut crate::md5::Md5, channels: &[Vec<i32>], bits_per_sample: u8) {
+    let bytes = bits_per_sample.div_ceil(8) as usize;
+    let n = channels.first().map_or(0, Vec::len);
+    let mut chunk: Vec<u8> = Vec::with_capacity(32 * 1024 + 64);
+    for i in 0..n {
+        for ch in channels {
+            let v = ch[i] as i64;
+            chunk.extend_from_slice(&v.to_le_bytes()[..bytes]);
+        }
+        if chunk.len() >= 32 * 1024 {
+            hasher.update(&chunk);
+            chunk.clear();
+        }
+    }
+    hasher.update(&chunk);
+}
+
+/// Emit the metadata blocks in order, setting the "last block" flag on whichever
+/// one ends up last. Computing that flag at each call site is how a block added
+/// later silently truncates the chain.
+fn write_metadata_blocks(
+    w: &mut BitWriter,
+    opts: &EncodeOptions,
+    stream_info: Vec<u8>,
+    seek_points: &[SeekPoint],
+) {
+    // STREAMINFO must come first; the rest may be in any order.
+    let mut blocks: Vec<(u8, Vec<u8>)> = vec![(0, stream_info)];
+    if !seek_points.is_empty() {
+        blocks.push((3, seek_table_body(seek_points)));
+    }
+    if !opts.tags.is_empty() {
+        blocks.push((4, vorbis_comment_body(opts)));
+    }
+    for picture in &opts.pictures {
+        blocks.push((6, picture_body(picture)));
+    }
+
+    let last = blocks.len();
+    for (i, (block_type, body)) in blocks.into_iter().enumerate() {
+        w.write((i + 1 == last) as u64, 1);
+        w.write(block_type as u64, 7);
+        w.write(body.len() as u64, 24);
+        for b in body {
+            w.write(b as u64, 8);
+        }
+    }
+}
+
+/// SEEKTABLE body: 18 bytes per point, all big-endian.
+fn seek_table_body(points: &[SeekPoint]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(points.len() * 18);
+    for p in points {
+        body.extend_from_slice(&p.sample.to_be_bytes());
+        body.extend_from_slice(&p.offset.to_be_bytes());
+        body.extend_from_slice(&p.frame_samples.to_be_bytes());
+    }
+    body
+}
+
+/// PICTURE body. Big-endian throughout, unlike VORBIS_COMMENT.
+fn picture_body(p: &Picture) -> Vec<u8> {
+    let mut body = Vec::with_capacity(32 + p.mime.len() + p.description.len() + p.data.len());
+    body.extend_from_slice(&p.picture_type.to_be_bytes());
+    body.extend_from_slice(&(p.mime.len() as u32).to_be_bytes());
+    body.extend_from_slice(p.mime.as_bytes());
+    let desc = p.description.as_bytes();
+    body.extend_from_slice(&(desc.len() as u32).to_be_bytes());
+    body.extend_from_slice(desc);
+    for v in [p.width, p.height, p.depth, p.colors, p.data.len() as u32] {
+        body.extend_from_slice(&v.to_be_bytes());
+    }
+    body.extend_from_slice(&p.data);
+    body
 }
 
 /// Convenience: encode interleaved samples (`ch0[0], ch1[0], …`).
@@ -109,21 +290,16 @@ pub fn encode_interleaved(
     encode(&planar, opts)
 }
 
-fn write_stream_info(
-    w: &mut BitWriter,
+/// STREAMINFO body: exactly 34 bytes, no block header.
+fn stream_info_body(
     opts: &EncodeOptions,
     nch: usize,
     total: u64,
     min_block: u32,
     max_block: u32,
     md5: [u8; 16],
-) {
-    // Metadata block header: last? (set only if no VORBIS_COMMENT follows).
-    let last = opts.tags.is_empty();
-    w.write(last as u64, 1);
-    w.write(0, 7); // type 0 = STREAMINFO
-    w.write(34, 24); // length
-
+) -> Vec<u8> {
+    let mut w = BitWriter::new();
     w.write(min_block as u64, 16);
     w.write(max_block as u64, 16);
     w.write(0, 24); // min frame size (unknown)
@@ -136,6 +312,7 @@ fn write_stream_info(
     for byte in md5 {
         w.write(byte as u64, 8);
     }
+    w.finish()
 }
 
 /// MD5 of the audio in FLAC's canonical layout: samples interleaved, each a
@@ -159,7 +336,7 @@ fn audio_md5(channels: &[Vec<i32>], bits_per_sample: u8) -> [u8; 16] {
     hasher.finish()
 }
 
-fn write_vorbis_comment(w: &mut BitWriter, opts: &EncodeOptions) {
+fn vorbis_comment_body(opts: &EncodeOptions) -> Vec<u8> {
     let vendor = b"kryx-flac";
     let mut body: Vec<u8> = Vec::new();
     body.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
@@ -170,12 +347,7 @@ fn write_vorbis_comment(w: &mut BitWriter, opts: &EncodeOptions) {
         body.extend_from_slice(&(line.len() as u32).to_le_bytes());
         body.extend_from_slice(line.as_bytes());
     }
-    w.write(1, 1); // last block
-    w.write(4, 7); // type 4 = VORBIS_COMMENT
-    w.write(body.len() as u64, 24);
-    for b in body {
-        w.write(b as u64, 8);
-    }
+    body
 }
 
 #[allow(clippy::too_many_arguments)]

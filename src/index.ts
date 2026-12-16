@@ -10,6 +10,7 @@ export type {
   DecodedFlac,
   EncodeOptions,
   StreamDecoderInstance,
+  StreamEncoderInstance,
   StreamFrame,
   FlacMetadata,
   FlacPicture,
@@ -81,5 +82,34 @@ export function verify(data: Uint8Array): boolean | null {
  */
 export const StreamDecoder = native.FlacStreamDecoder
 
+/**
+ * Incremental encoder: push samples with `feed`, close with `finish`.
+ *
+ * A live source has no total length or MD5 to put in the header, so FLAC's
+ * "unknown" values (zero) go out instead. If your sink can seek, write
+ * `streamInfo()` over the 34 bytes at {@link STREAM_INFO_OFFSET} once the
+ * stream ends and the file becomes verifiable and self-describing.
+ *
+ * No SEEKTABLE is written, because its byte offsets point at frames that do
+ * not exist yet when the header goes out. Use {@link encode} when the whole
+ * signal is in hand and seek points matter.
+ *
+ * ```ts
+ * const enc = new StreamEncoder(2, { sampleRate: 48000, bitsPerSample: 16 })
+ * const parts: Buffer[] = []
+ * for await (const block of pcmSource) parts.push(enc.feed(block))
+ * parts.push(enc.finish())
+ * const file = Buffer.concat(parts)
+ * enc.streamInfo().copy(file, STREAM_INFO_OFFSET)
+ * ```
+ */
+export const StreamEncoder = native.FlacStreamEncoder
+
+/**
+ * Byte offset of the STREAMINFO body in a stream from {@link StreamEncoder}:
+ * four bytes of `fLaC` marker plus a four-byte block header.
+ */
+export const STREAM_INFO_OFFSET = native.STREAM_INFO_OFFSET
+
 /** Version of the `@kryxjs/codecs-flac` package. */
-export const VERSION = '0.6.0'
+export const VERSION = '0.7.0'
